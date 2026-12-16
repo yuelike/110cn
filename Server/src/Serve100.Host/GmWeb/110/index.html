@@ -144,7 +144,6 @@
           <p>当前：SP {{fmt(ins?.sp)}}，TP {{fmt(ins?.tp)}}<small v-if="loading">（正在读取…）</small></p>
           <label>SP<input type="number" min="0" max="65535" v-model.number="points.sp"></label>
           <label>TP<input type="number" min="0" max="65535" v-model.number="points.tp"></label>
-          <label>变更原因<input v-model="points.reason" maxlength="80" placeholder="必填，写入操作记录"></label>
           <p class="warning">该修改直接覆盖角色剩余 SP/TP；若角色在线，服务端会在提交后推送技能面板刷新。</p>
           <button class="primary full" :disabled="!ready||busy||refreshing||loading" @click="preview">预览修改</button>
         </section>

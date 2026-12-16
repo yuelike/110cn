@@ -41,7 +41,6 @@ const GM110 = (() => {
     if(kind==='maintenance' && body.kind==='SetSkillPoints') {
       int(body.sp,0,65535,'SP');
       int(body.tp,0,65535,'TP');
-      requireThat(typeof body.reason==='string' && body.reason.trim(),'请填写变更原因');
     }
     if(kind==='grant') {
       // 服务端仅在字段缺省时使用默认值。生成预览时处理，重试沿用已保存的原请求。

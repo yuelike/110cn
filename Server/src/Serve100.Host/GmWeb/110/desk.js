@@ -39,7 +39,7 @@ createApp({
     const item=ref(null),count=ref(1),craft=ref(defaultCraft()),currency=ref('credit'),amount=ref(''),sender=ref('运营中心'),mailTitle=ref('');
     const plan=ref({}),resolved=ref([]),planName=ref(''),defaults=ref([]),preset=ref(''),kitStats=ref(defaultCraft());
     const container=ref('背包'),filter=ref(''),picked=ref(null),change=ref({}),reason=ref('');
-    const points=ref({sp:0,tp:0,reason:''});
+    const points=ref({sp:0,tp:0});
     let serial=0,findSerial=0,inspectSerial=0,planSerial=0;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
@@ -69,7 +69,7 @@ createApp({
       if(busy.value||dialog.value||id===selected.value)return;
       selected.value=id;
       info.value='';error.value='';ins.value=null;chapter.value='';item.value=null;amount.value='';
-      picked.value=null;reason.value='';plan.value={};resolved.value=[];preset.value='';planName.value='';points.value={sp:0,tp:0,reason:''};
+      picked.value=null;reason.value='';plan.value={};resolved.value=[];preset.value='';planName.value='';points.value={sp:0,tp:0};
       if(page.value==='kit')newPlan();
       inspect();
     }
@@ -83,7 +83,7 @@ createApp({
         if(n!==inspectSerial)return;
         if(data.characterId!==ch.characterId||data.account!==ch.account)throw Error('角色归属变化，请刷新名单');
         ins.value=data;
-        if(page.value==='points'&&data)points.value={sp:data.sp??0,tp:data.tp??0,reason:points.value.reason};
+        if(page.value==='points'&&data)points.value={sp:data.sp??0,tp:data.tp??0};
       }catch(e){if(n===inspectSerial)detailError.value=notice(e)}
       finally{if(n===inspectSerial)loading.value=false}
     }
@@ -230,8 +230,7 @@ createApp({
             if(!ins.value||ins.value.characterId!==ch.characterId)throw Error('请先等待角色数据读取完成');
             const sp=int(points.value.sp,0,65535,'SP'),tp=int(points.value.tp,0,65535,'TP');
             if(sp===ins.value.sp&&tp===ins.value.tp)throw Error('SP 和 TP 均未修改');
-            if(!String(points.value.reason||'').trim())throw Error('请填写变更原因');
-            rows.push(request(s,ch,'maintenance',{kind:'SetSkillPoints',sp,tp,reason:points.value.reason.trim()},
+            rows.push(request(s,ch,'maintenance',{kind:'SetSkillPoints',sp,tp},
               'SP '+ins.value.sp+' → '+sp+'，TP '+ins.value.tp+' → '+tp));break;
           }
           case 'quest':rows.push(request(s,ch,'quest-chapter',{chapterKey:chapter.value},quest.value?.label+' · '+quest.value?.summary));break;
