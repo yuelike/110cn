@@ -1,5 +1,5 @@
 'use strict';
-const {createApp,ref,computed,onMounted} = Vue;
+const {createApp,ref,computed,onMounted,onUnmounted} = Vue;
 const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,loadout,classify,journal,pending} = GM110;
 const pages = [
   ['home','角色总览','M3 20v-2a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v2M15 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8h4m-2-2v4'],
@@ -40,7 +40,7 @@ createApp({
     const plan=ref({}),resolved=ref([]),planName=ref(''),defaults=ref([]),preset=ref(''),kitStats=ref(defaultCraft());
     const container=ref('背包'),filter=ref(''),picked=ref(null),change=ref({}),reason=ref('');
     const points=ref({sp:0,tp:0});
-    let serial=0,findSerial=0,inspectSerial=0,planSerial=0;
+    let serial=0,findSerial=0,inspectSerial=0,planSerial=0,onlineTimer=null,onlinePolling=false;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
       const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),45000);
@@ -114,6 +114,20 @@ createApp({
         fail('连接失败 · '+notice(e));
       }finally{refreshing.value=false}
     }
+    async function pollOnline(){
+      if(onlinePolling||!ready.value||refreshing.value||document.visibilityState==='hidden')return;
+      onlinePolling=true;
+      try{
+        const data=await api('online');
+        if(!ready.value||typeof data?.online!=='boolean')return;
+        onlineKnown.value=data.online;
+        online.value=Array.isArray(data.players)?data.players:[];
+        lastSync.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      }catch(e){
+        // 保留上次在线状态；完整刷新会提示连接错误
+      }finally{onlinePolling=false}
+    }
+    function onVisibilityChange(){if(document.visibilityState==='visible')pollOnline()}
     async function lookup(start=0){
       const n=++findSerial;
       looking.value=true;error.value='';offset.value=start;
@@ -170,7 +184,7 @@ createApp({
       return (rows||[]).filter(x=>(x.name+' '+x.templateId).toLowerCase().includes(filter.value.trim().toLowerCase()));
     });
     const actions=computed(()=>{
-      const x=picked.value;if(!x||x.locked||container.value==='已穿戴'||ins.value?.online||!ins.value?.revision)return [];
+      const x=picked.value;if(!x||x.locked||container.value==='已穿戴'||(onlineKnown.value?onMap.value.has(selected.value):ins.value?.online)||!ins.value?.revision)return [];
       const out=[];
       if(x.kind==='Avatar'?x.location!==1:['Pet','PetArtifact'].includes(x.kind)?x.location!==7:![0,2,7,12,49].includes(x.location))return [];
       if(x.kind==='Stackable')out.push(['Count','调整数量']);
@@ -292,7 +306,13 @@ createApp({
     function switchTab(t){container.value=t;picked.value=null;filter.value=''}
     onMounted(()=>{
       window.addEventListener('storage',e=>{if(e.key===GM110.storageKey)historyRead()});
+      document.addEventListener('visibilitychange',onVisibilityChange);
       refresh();
+      onlineTimer=setInterval(pollOnline,5000);
+    });
+    onUnmounted(()=>{
+      if(onlineTimer){clearInterval(onlineTimer);onlineTimer=null}
+      document.removeEventListener('visibilitychange',onVisibilityChange);
     });
     return {pages,page,heading,go,status,refresh,refreshing,busy,ready,error,detailError,info,lastSync,roles,onlineKnown,online,onMap,currentOnline,
       search,onlyOnline,visible,selected,select,target,loading,ins,inspect,fmt,time,job,locNames,colors,tags,amp,slots,category,term,tag,rarity,minimum,results,total,
