@@ -10,7 +10,8 @@ public enum LocalGmMaintenanceKind
     RestoreFatigue = 2,
     SetContract = 3,
     DeleteMails = 4,
-    EditItem = 5
+    EditItem = 5,
+    SetSkillPoints = 6
 }
 
 public sealed record LocalGmMaintenanceCommand(
@@ -36,6 +37,10 @@ public sealed record LocalGmMaintenanceCommand(
     public bool ForceDelete { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmItemEdit? ItemEdit { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Sp { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Tp { get; init; }
 }
 
 public sealed record LocalGmMaintenanceAuditInput(
@@ -61,6 +66,14 @@ public sealed record LocalGmMaintenanceAuditResult(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public uint? ItemCountBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort SpBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort SpAfter { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort TpBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort TpAfter { get; init; }
 }
 
 public static class LocalGmMaintenanceRules
@@ -82,6 +95,8 @@ public static class LocalGmMaintenanceRules
             throw new InvalidDataException("Invalid bounded GM maintenance intent");
         if (command.Kind != LocalGmMaintenanceKind.EditItem && command.ItemEdit is not null)
             throw new InvalidDataException("Unrelated GM item edit fields");
+        if (command.Kind != LocalGmMaintenanceKind.SetSkillPoints && (command.Sp is not null || command.Tp is not null))
+            throw new InvalidDataException("Unrelated GM skill point fields");
         switch (command.Kind)
         {
             case LocalGmMaintenanceKind.EditItem:
@@ -125,6 +140,14 @@ public static class LocalGmMaintenanceRules
                 if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
                     || command.ContractType != 0 || command.ContractDays != 0)
                     throw new InvalidDataException("Mail cleanup contains unrelated fields");
+                break;
+            case LocalGmMaintenanceKind.SetSkillPoints:
+                if (command.Sp is not (>= 0 and <= ushort.MaxValue) || command.Tp is not (>= 0 and <= ushort.MaxValue))
+                    throw new InvalidDataException("SP and TP must both be integers within 0..65535");
+                if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
+                    || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Skill point maintenance contains unrelated fields");
                 break;
             default:
                 throw new InvalidDataException("Unsupported GM maintenance kind");
@@ -301,10 +324,82 @@ public static class LocalGmMaintenanceRules
                     new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
                 break;
             }
+            case LocalGmMaintenanceKind.SetSkillPoints:
+            {
+                var beforeProg = character.Gameplay.Progression;
+                ushort sp = checked((ushort)command.Sp!.Value);
+                ushort tp = checked((ushort)command.Tp!.Value);
+                if (beforeProg.Sp == sp && beforeProg.Tp == tp)
+                    throw new InvalidDataException("SP 和 TP 均未变化");
+                var nextGameplay = character.Gameplay with
+                {
+                    Progression = beforeProg with { Sp = sp, Tp = tp }
+                };
+                if (nextGameplay.DuelSkills is { } duel)
+                    nextGameplay = nextGameplay with { DuelSkills = duel with { Sp = sp, Tp = tp } };
+                if (nextGameplay.SkillStyles is { } styles)
+                    nextGameplay = nextGameplay with { SkillStyles = styles with { Other = styles.Other with { Sp = sp, Tp = tp } } };
+                nextChar = character with { Gameplay = nextGameplay };
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    beforeProg.Fatigue, beforeProg.Fatigue, beforeProg.FatigueLimit, 0, 0, 0,
+                    $"SP {beforeProg.Sp}->{sp}，TP {beforeProg.Tp}->{tp}")
+                {
+                    SpBefore = beforeProg.Sp, SpAfter = sp, TpBefore = beforeProg.Tp, TpAfter = tp
+                };
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
             default:
                 throw new InvalidDataException("Unsupported GM maintenance kind");
         }
         return new(nextChar, nextAssets);
+    }
+
+    internal static bool IsExactOperatorSkillPointGrant(LocalAccountSnapshot account, LocalAssetsSnapshot before,
+        LocalAssetsSnapshot next, LocalCharacter? character)
+    {
+        if (character is not { } updated || account.Selected is not { } original) return false;
+        if (next.Receipts.Count != before.Receipts.Count + 1) return false;
+        if (before.Receipts.Any(p => !next.Receipts.TryGetValue(p.Key, out var prior) || !LocalItemRules.SameReceipt(p.Value, prior)))
+            return false;
+        if (!LocalItemRules.SameAssets(before, next with
+            {
+                Gold = before.Gold, Cera = before.Cera, Coin = before.Coin,
+                Premium = before.Premium, Receipts = before.Receipts
+            }))
+            return false;
+        var added = next.Receipts.Where(p => !before.Receipts.ContainsKey(p.Key)).ToArray();
+        if (added.Length != 1) return false;
+        var receipt = added[0].Value;
+        if (receipt.Revision != 0 || receipt.Grants.IsDefault || !receipt.Grants.IsEmpty) return false;
+        LocalGmMaintenanceAuditInput? input;
+        LocalGmMaintenanceAuditResult? audit;
+        try
+        {
+            input = JsonSerializer.Deserialize<LocalGmMaintenanceAuditInput>(receipt.Input);
+            audit = JsonSerializer.Deserialize<LocalGmMaintenanceAuditResult>(receipt.Result);
+        }
+        catch (JsonException) { return false; }
+        if (input is null || input.Source != Source || input.Version != Version || input.Intent is not { } intent
+            || intent.Kind != LocalGmMaintenanceKind.SetSkillPoints || intent.Account != account.Account
+            || intent.Character != original.Id) return false;
+        if (audit is null || audit.Kind != intent.Kind || receipt.Result != JsonSerializer.Serialize(audit)) return false;
+        if (receipt.Key != ReceiptKey(intent.OperationId) || added[0].Key != receipt.Key
+            || receipt.Input != Input(intent)) return false;
+        if (intent.Sp is not { } sp || intent.Tp is not { } tp) return false;
+        if (audit.SpBefore != original.Gameplay.Progression.Sp || audit.TpBefore != original.Gameplay.Progression.Tp
+            || audit.SpAfter != sp || audit.TpAfter != tp) return false;
+        var expectedGameplay = original.Gameplay with
+        {
+            Progression = original.Gameplay.Progression with { Sp = (ushort)sp, Tp = (ushort)tp }
+        };
+        if (expectedGameplay.DuelSkills is { } duel)
+            expectedGameplay = expectedGameplay with { DuelSkills = duel with { Sp = (ushort)sp, Tp = (ushort)tp } };
+        if (expectedGameplay.SkillStyles is { } styles)
+            expectedGameplay = expectedGameplay with { SkillStyles = styles with { Other = styles.Other with { Sp = (ushort)sp, Tp = (ushort)tp } } };
+        return LocalItemRules.SameProfile(updated.Gameplay, expectedGameplay)
+            && updated.Gameplay.Progression.Sp == sp && updated.Gameplay.Progression.Tp == tp;
     }
 
     internal static bool IsExactOperatorGoldBypass(LocalAccountSnapshot account, LocalAssetsSnapshot before,

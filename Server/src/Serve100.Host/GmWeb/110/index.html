@@ -81,6 +81,7 @@
             <div class="stats">
               <div><small>当前场景</small>{{currentOnline?.scene||ins?.scene||'—'}}</div><div><small>频道</small>{{currentOnline?.channelId||'—'}}</div>
               <div><small>疲劳值</small>{{fmt(ins?.fatigue)}} / {{fmt(ins?.fatigueLimit)}}</div><div><small>复活币</small>{{fmt(ins?.coin)}}</div>
+              <div><small>SP</small>{{fmt(ins?.sp)}}</div><div><small>TP</small>{{fmt(ins?.tp)}}</div>
             </div>
           </section>
           <section><h3>穿戴装备 <small>{{ins?.worn?.length||0}} 件</small><button @click="go('items')">查看库存 →</button></h3>
@@ -136,6 +137,16 @@
           <label>发放数量<input type="number" min="1" v-model.number="amount" placeholder="输入正整数"></label>
           <div class="line"><button v-for="a of (currency==='credit'?[1000,10000,100000]:[100000,1000000,10000000])" @click="amount=a">{{fmt(a)}}</button></div>
           <button class="primary full" :disabled="!amount||!ready||busy||refreshing" @click="preview">预览发放</button>
+        </section>
+        <section v-else-if="page==='points'" class="narrow">
+          <h3>修改角色 SP / TP</h3>
+          <p>直接设置角色当前剩余的 SP 与 TP（0–65535）。已学习技能的等级不会因此改变；修改会在提交前再次确认。</p>
+          <p>当前：SP {{fmt(ins?.sp)}}，TP {{fmt(ins?.tp)}}<small v-if="loading">（正在读取…）</small></p>
+          <label>SP<input type="number" min="0" max="65535" v-model.number="points.sp"></label>
+          <label>TP<input type="number" min="0" max="65535" v-model.number="points.tp"></label>
+          <label>变更原因<input v-model="points.reason" maxlength="80" placeholder="必填，写入操作记录"></label>
+          <p class="warning">该修改直接覆盖角色剩余 SP/TP；若角色在线，服务端会在提交后推送技能面板刷新。</p>
+          <button class="primary full" :disabled="!ready||busy||refreshing||loading" @click="preview">预览修改</button>
         </section>
         <template v-else-if="page==='kit'&&plan.weapon">
           <section>

@@ -5,6 +5,7 @@ const pages = [
   ['home','角色总览','M3 20v-2a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v2M15 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8h4m-2-2v4'],
   ['give','物品发放','M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8c-1-8-10-6-6-2 1 1 3 2 6 2 1-8 10-6 6-2-1 1-3 2-6 2'],
   ['money','点券与金币','M20 7H4a2 2 0 0 1 0-4h13v4M2 5v14a2 2 0 0 0 2 2h16v-5M20 7v4M22 11h-6a2.5 2.5 0 0 0 0 5h6zM17 13.5h.1'],
+  ['points','SP / TP','M12 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14M12 6v6M9 9h6M8 18h8M10 18v3M14 18v3'],
   ['kit','一键毕业','M12 2l8 3v7c0 4-4 8-8 10-4-2-8-6-8-10V5zM8 11l3 3 5-6'],
   ['items','物品编辑','M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 21l1-3 5-5 2 2-5 5z'],
   ['quest','任务管理','M5 4h14v17H5zM9 2h6v4H9zM8 11l2 2 5-5M8 17h8'],
@@ -38,6 +39,7 @@ createApp({
     const item=ref(null),count=ref(1),craft=ref(defaultCraft()),currency=ref('credit'),amount=ref(''),sender=ref('运营中心'),mailTitle=ref('');
     const plan=ref({}),resolved=ref([]),planName=ref(''),defaults=ref([]),preset=ref(''),kitStats=ref(defaultCraft());
     const container=ref('背包'),filter=ref(''),picked=ref(null),change=ref({}),reason=ref('');
+    const points=ref({sp:0,tp:0,reason:''});
     let serial=0,findSerial=0,inspectSerial=0,planSerial=0;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
@@ -61,13 +63,13 @@ createApp({
       if(id==='give'&&!results.value.length)lookup(0);
       if(id==='kit'&&!plan.value.weapon)newPlan();
       if(id==='history')historyRead();
-      if(['items','home'].includes(id))inspect();
+      if(['items','home','points'].includes(id))inspect();
     }
     function select(id){
       if(busy.value||dialog.value||id===selected.value)return;
       selected.value=id;
       info.value='';error.value='';ins.value=null;chapter.value='';item.value=null;amount.value='';
-      picked.value=null;reason.value='';plan.value={};resolved.value=[];preset.value='';planName.value='';
+      picked.value=null;reason.value='';plan.value={};resolved.value=[];preset.value='';planName.value='';points.value={sp:0,tp:0,reason:''};
       if(page.value==='kit')newPlan();
       inspect();
     }
@@ -81,6 +83,7 @@ createApp({
         if(n!==inspectSerial)return;
         if(data.characterId!==ch.characterId||data.account!==ch.account)throw Error('角色归属变化，请刷新名单');
         ins.value=data;
+        if(page.value==='points'&&data)points.value={sp:data.sp??0,tp:data.tp??0,reason:points.value.reason};
       }catch(e){if(n===inspectSerial)detailError.value=notice(e)}
       finally{if(n===inspectSerial)loading.value=false}
     }
@@ -223,6 +226,14 @@ createApp({
           }
           case 'kit':rows=loadout(s,ch,plan.value,resolved.value);break;
           case 'items':rows.push(itemChange(ch));break;
+          case 'points':{
+            if(!ins.value||ins.value.characterId!==ch.characterId)throw Error('请先等待角色数据读取完成');
+            const sp=int(points.value.sp,0,65535,'SP'),tp=int(points.value.tp,0,65535,'TP');
+            if(sp===ins.value.sp&&tp===ins.value.tp)throw Error('SP 和 TP 均未修改');
+            if(!String(points.value.reason||'').trim())throw Error('请填写变更原因');
+            rows.push(request(s,ch,'maintenance',{kind:'SetSkillPoints',sp,tp,reason:points.value.reason.trim()},
+              'SP '+ins.value.sp+' → '+sp+'，TP '+ins.value.tp+' → '+tp));break;
+          }
           case 'quest':rows.push(request(s,ch,'quest-chapter',{chapterKey:chapter.value},quest.value?.label+' · '+quest.value?.summary));break;
           default:return;
         }
@@ -288,6 +299,6 @@ createApp({
       search,onlyOnline,visible,selected,select,target,loading,ins,inspect,fmt,time,job,locNames,colors,tags,amp,slots,category,term,tag,rarity,minimum,results,total,
       offset,looking,lookup,chooseType,choose,item,craft,count,sender,mailTitle,useForKit,currency,amount,plan,kitStats,preset,defaults,planName,
       savePlan,loadPlan,newPlan,applyStats,resolveKit,resolveOne,editorTabs,container,switchTab,filter,owned,picked,pick,actions,change,reason,
-      chapters,chapter,quest,records,pendingNum,labels,pending,resume,archive,preview,dialog,confirm,submit,titles:GM110.title,craftText};
+      chapters,chapter,quest,records,pendingNum,labels,pending,resume,archive,preview,dialog,confirm,submit,titles:GM110.title,craftText,points};
   }
 }).mount('#desk');

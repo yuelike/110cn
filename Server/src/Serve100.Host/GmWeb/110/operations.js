@@ -8,7 +8,7 @@ const GM110 = (() => {
     '黑暗武士','缔造者','女鬼剑士','守护者','魔枪士','女圣职者','枪剑士','弓箭手'];
   const amp = ['无','体力','精神','力量','智力'];
   const job = id => jobs[id] || '职业 ' + id;
-  const title = {grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'物品编辑'};
+  const title = {grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色属性编辑'};
   const labels = {new:'待发送',unknown:'待核对',queued:'排队中',confirmed:'已确认',rejected:'已拒绝'};
   const storageKey = 'gm110:operator:v1';
   function requireThat(value, message) { if (!value) throw Error(message); }
@@ -38,6 +38,11 @@ const GM110 = (() => {
       body.requestId='3157'+body.characterId.toString(16).padStart(4,'0')+body.requestId.slice(8);
     }
     if(kind==='quest-chapter') requireThat(body.chapterKey,'请选择目标章节');
+    if(kind==='maintenance' && body.kind==='SetSkillPoints') {
+      int(body.sp,0,65535,'SP');
+      int(body.tp,0,65535,'TP');
+      requireThat(typeof body.reason==='string' && body.reason.trim(),'请填写变更原因');
+    }
     if(kind==='grant') {
       // 服务端仅在字段缺省时使用默认值。生成预览时处理，重试沿用已保存的原请求。
       for(const [key,label,limit] of [['sender','发件人',24],['title','邮件标题',120]]) {
@@ -103,7 +108,7 @@ const GM110 = (() => {
   labels.archived='人工归档';
   const pending = row=>!['confirmed','rejected','archived'].includes(row.status);
   function verifyTarget(row,state,ch) {
-    requireThat(Object.hasOwn(title,row.kind) && (row.kind!=='maintenance'||row.body.kind==='EditItem'),'不支持的请求');
+    requireThat(Object.hasOwn(title,row.kind) && (row.kind!=='maintenance'||['EditItem','SetSkillPoints'].includes(row.body.kind)),'不支持的请求');
     requireThat(canOperate(state) && row.db===state.databaseId && row.body.sourceIdentity===source(state,row.kind),
       '服务器或资源已变化，请回原环境核对');
     requireThat(ch && row.body.characterId===ch.characterId && row.account===ch.account && row.name===ch.name,

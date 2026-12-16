@@ -20,7 +20,9 @@ public sealed record GmWebMaintenanceRequest(
     string[]? MailIds = null,
     bool ForceDelete = false,
     string? Reason = null,
-    LocalGmItemEdit? ItemEdit = null);
+    LocalGmItemEdit? ItemEdit = null,
+    int? Sp = null,
+    int? Tp = null);
 
 public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
@@ -114,6 +116,7 @@ public static partial class GmWebCommand
                 data.Account, data.CharacterId, data.Name, data.Level, data.Job, data.GrowType,
                 data.Online, data.Scene, data.Cera, data.Gold, data.AccountCargoGold, data.Coin,
                 data.Fatigue, data.FatigueLimit,
+                data.Sp, data.Tp,
                 data.ConquerorExpiresAt, data.SkillMasterExpiresAt, data.CrystalExpiresAt, data.GrowthExpiresAt,
                 data.VisibleMailCount, data.UnreadMailCount, data.Revision, data.AccountRevision,
                 specialItems = data.SpecialItems.Select(item => new
@@ -178,7 +181,9 @@ public static partial class GmWebCommand
                 ContractDays = request.ContractDays,
                 MailIds = parsedMails,
                 ForceDelete = request.ForceDelete,
-                ItemEdit = request.ItemEdit
+                ItemEdit = request.ItemEdit,
+                Sp = request.Sp,
+                Tp = request.Tp
             };
             try { LocalGmMaintenanceRules.ValidateIntent(command); }
             catch (InvalidDataException error)

@@ -117,6 +117,8 @@ public sealed record LocalGmCharacterInspection(
     public string Revision { get; init; } = "";
     public string AccountRevision { get; init; } = "";
     public LocalGmInspectSpecialItem[] SpecialItems { get; init; } = [];
+    public ushort Sp { get; init; }
+    public ushort Tp { get; init; }
 }
 
 public sealed record LocalGmAdminReply(string Status, string? Reason = null)
@@ -456,6 +458,8 @@ public sealed partial class LocalGmOperatorService
         {
             Revision = assets.Revision.ToString(CultureInfo.InvariantCulture),
             AccountRevision = assets.AccountRevision.ToString(CultureInfo.InvariantCulture),
+            Sp = selected.Gameplay.Progression.Sp,
+            Tp = selected.Gameplay.Progression.Tp,
             SpecialItems = selected.Gameplay.SpecialAssets.Items
                 .Where(x => x.Template.Kind is LocalSpecialItemKind.Avatar or LocalSpecialItemKind.Pet or LocalSpecialItemKind.PetArtifact)
                 .OrderBy(x => x.Location).ThenBy(x => x.Slot).Select(row =>
@@ -534,6 +538,15 @@ public sealed partial class LocalGmOperatorService
                                 client110Bridge,
                                 session.Snapshot.Get<LocalDungeonState>(),
                                 session.Snapshot.Get<LocalHpMpRecoveryReceipt>()));
+                        }
+                        if (intent.Kind == LocalGmMaintenanceKind.SetSkillPoints && first.Account.Selected is { } updatedCharacter)
+                        {
+                            var displayed = LocalSkillBuilds.Display(updatedCharacter,
+                                LocalSkillBuilds.IsDuel(onlineContext?.Session.Snapshot.Get<LocalChannelState>()));
+                            pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 19, 0,
+                                LocalSkillsModule.SkillsBody(displayed, onlineContext?.SkillCatalog)));
+                            foreach (var (opcode, body) in LocalSkillsModule.ComboProjection(displayed, onlineContext?.SkillCatalog))
+                                pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, opcode, 0, body));
                         }
                         pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalServerNoticePackets.Opcode, 0,
                             LocalServerNoticePackets.Announcement(intent.Kind == LocalGmMaintenanceKind.SetContract

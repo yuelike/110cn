@@ -461,6 +461,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             if(gmGrant.Maintenance.ItemEdit?.Action=="Satiety")
                 verifiedCharacter=LocalPetCareRules.RestoreDetails(verifiedCharacter,expected.Selected!);
         }
+        if(gmGrant is { OnlineOwner:null, Maintenance.Kind:LocalGmMaintenanceKind.SetSkillPoints })
+            verifiedCharacter=expected.Selected!;
         var luckyBoxBeads=luckyBox is null?null:LocalAncientHeroLuckyBoxRules.UpgradedBeadProducts(luckyBox);
         LocalAssetsRules.ValidateGameplayPlan(expected,before,verifiedCharacter,verifiedAssets,repairCatalog,craftCatalog,craftTemplates,freePurchase,freeCatalog,freeTemplates,seriaPurchase,seriaCatalog,npcPurchase,npcCatalog,
             emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,rental is not null,expertJobOperation:expertJob is not null||luckyBoxBeads is not null,

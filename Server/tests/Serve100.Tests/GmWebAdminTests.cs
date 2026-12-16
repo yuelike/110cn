@@ -15,6 +15,7 @@ internal static class GmWebAdminTests
         yield return ("GM advanced mail supports gold-only, crafted weapon with top quality/amp and rejects invalid craft", AdvancedMail);
         yield return ("GM offline item editor validates revisions and edits stacks, craft, cargo, avatar and pet data", EditItems);
         yield return ("GM maintenance supports wallet delta, fatigue restore, account contracts and safe/force mail cleanup", MaintenanceRules);
+        yield return ("GM maintenance supports SP/TP set and rejects invalid or unrelated inputs", SkillPointRules);
         yield return ("GM catalog infers weapon subtypes, filters placeholders and remains v1 cache compatible", CatalogEnhancements);
         yield return ("GM audit log persists JSONL entries, filters with pagination and exports UTF-8 BOM CSV", AuditLog);
     }
@@ -320,6 +321,64 @@ internal static class GmWebAdminTests
         var afterDel = LocalGmMaintenanceRules.Plan(acctWithMail, mailCommitted, forceDel, now);
         Check.Equal(0, LocalMailboxRules.Project(afterDel.Character.Gameplay.Mailbox).Mails.Length);
 
+        return Task.CompletedTask;
+    }
+
+    private static Task SkillPointRules()
+    {
+        var (account, assets) = SyntheticOfflineState();
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_760_000_000);
+        var cmd = new LocalGmMaintenanceCommand("cloud:1001", 1, LocalGmMaintenanceKind.SetSkillPoints, Guid.NewGuid(), "set sp tp")
+        {
+            Sp = 12345, Tp = 42
+        };
+        LocalGmMaintenanceRules.ValidateIntent(cmd);
+        var plan = LocalGmMaintenanceRules.Plan(account, assets, cmd, now);
+        Check.Equal((ushort)12345, plan.Character.Gameplay.Progression.Sp);
+        Check.Equal((ushort)42, plan.Character.Gameplay.Progression.Tp);
+        LocalAssetsRules.ValidateGameplayPlan(account, assets, plan.Character, plan.Assets);
+        var added = plan.Assets.Receipts.Where(p => !assets.Receipts.ContainsKey(p.Key)).Single().Value;
+        var round = System.Text.Json.JsonSerializer.Deserialize<LocalGmMaintenanceAuditInput>(added.Input);
+        Check.True(round is not null);
+        Check.Equal(LocalGmMaintenanceRules.Input(cmd), LocalGmMaintenanceRules.Input(round!.Intent));
+        Check.True(LocalItemRules.SameProfile(plan.Character.Gameplay, account.Selected!.Gameplay with
+        {
+            Progression = account.Selected.Gameplay.Progression with { Sp = 12345, Tp = 42 }
+        }));
+        Check.True(LocalGmMaintenanceRules.IsExactOperatorSkillPointGrant(account, assets, plan.Assets, plan.Character));
+        var (committedAccount, committedAssets) = CommitPlan(account, plan);
+        Check.True(LocalGmMaintenanceRules.Receipt(committedAssets, cmd) is not null);
+        // A committed receipt proves this exact operation replays without applying it again.
+        Check.True(LocalGmMaintenanceRules.Receipt(committedAssets, cmd) is not null);
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Plan(committedAccount, committedAssets, cmd, now));
+
+        // With a second skill style page, both pages carry the same budget.
+        var withStyles = account with
+        {
+            Selected = account.Selected! with
+            {
+                Gameplay = account.Selected.Gameplay with
+                {
+                    SkillStyles = new LocalSkillStyleState(0, new LocalSkillBuild([], 10, 2))
+                }
+            }
+        };
+        withStyles = withStyles with { Characters = [withStyles.Selected!] };
+        var stylePlan = LocalGmMaintenanceRules.Plan(withStyles, assets, cmd, now);
+        Check.Equal((ushort)12345, stylePlan.Character.Gameplay.Progression.Sp);
+        Check.Equal((ushort)12345, stylePlan.Character.Gameplay.SkillStyles!.Other.Sp);
+        Check.Equal((ushort)42, stylePlan.Character.Gameplay.SkillStyles!.Other.Tp);
+        LocalAssetsRules.ValidateGameplayPlan(withStyles, assets, stylePlan.Character, stylePlan.Assets);
+
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(cmd with { Sp = -1 }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(cmd with { Tp = 65536 }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(cmd with { Sp = null }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(cmd with { Tp = null }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(cmd with { GoldDelta = 1 }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(
+            new LocalGmMaintenanceCommand("cloud:1001", 1, LocalGmMaintenanceKind.RestoreFatigue, Guid.NewGuid(), "unrelated") { Sp = 1, Tp = 1 }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Plan(account, assets,
+            cmd with { OperationId = Guid.NewGuid(), Sp = account.Selected!.Gameplay.Progression.Sp, Tp = account.Selected.Gameplay.Progression.Tp }, now));
         return Task.CompletedTask;
     }
 
