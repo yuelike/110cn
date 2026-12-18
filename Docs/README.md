@@ -7,6 +7,7 @@
 | 编译/启动服务端 | [Setup](Setup.md) | [Testing](Testing.md)、[排错](Troubleshooting.md) |
 | 配套资源、完整下载与校验 | [BundledResources](BundledResources.md) | [资源模块](Modules/Resources.md) |
 | 在客户端目录独立启动 | [ClientStartup](ClientStartup.md)、[ClientTools](../ClientTools/README.md) | [排错](Troubleshooting.md) |
+| 给外网朋友玩、内网穿透与端口清单 | [远程联机](RemotePlay.md) | [云服部署](../CloudLauncher/Deployment110/README-110CN.md)、[GM 管理台](Modules/Gm.md) |
 | 抓包、分析“点击后无变化” | [Capture](Capture.md) | [Protocol](Protocol.md)、对应模块 |
 | 客户端闪退、服务端异常与分析包 | [Diagnostics](Diagnostics.md) | [完整帧](Capture.md)、[Testing](Testing.md) |
 | 了解架构与功能范围 | [Architecture](Architecture.md)、[Features](Features.md) | [框架](Modules/Framework.md) |
