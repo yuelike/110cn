@@ -25,6 +25,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalMotionCommand or LocalAccountInfoCommand or LocalCharacterInfoCommand or LocalAssetsReadCommand or LocalFateExchangeQueryCommand
                 or LocalDungeonSpecialRewardCountCommand or LocalPartyAuthorityCommand or LocalPartyPeerRegisterCommand
                 or LocalSaveGameOptionsCommand or LocalSaveClient110GameOptionsCommand or LocalSaveHotkeysCommand or LocalSaveQuickChatCommand
+                or LocalSaveCooldownLayoutCommand
                 or LocalCommunityStatusCommand or LocalTownRecoveryConfirmedCommand or LocalInventoryExpiryCommand
                 or LocalClient110ItemLockExpireCommand or LocalClient110BagSortLockCommand
                 or LocalClient110FriendCommand {Action:LocalClient110FriendAction.List}
@@ -71,7 +72,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
             LocalCrystalSelectionCommand=>new LocalCrystalSelectionOutcome(LocalCrystalSelectionStatus.Rejected,account,assets,Reason:reason),
             LocalCrystalCycleTickCommand=>new LocalCrystalCycleOutcome("Stopped",LocalCrystalCycleClock.Empty),
             LocalBuffRegistrationCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillResetCommand or LocalSkillStyleSwitchCommand
-                or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand
+                or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand
                 or LocalComboChainSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand
                 or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand
                 or LocalClassChangeCommand or LocalClassReplacementCommand or LocalClassTicketCommand
@@ -120,7 +121,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
         bool currentScene=CurrentSharedScene(snapshot,account,run);
         // The selector exists before the room admission proof. Role preferences
         // and personal queries need only the current member's bound selection.
-        if(command is LocalSkillCommandLockCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
+        if(command is LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
             or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalRejectQuestCommand or LocalBattlePassSocialReadCommand {QueryOnly:true}
             or LocalWeaponRentalReadCommand or LocalAbaddonViewCommand or LocalDuelChannelInfoCommand)
             return currentScene||run.Phase==LocalDungeonPhase.Selecting&&run.Owner==context.SessionId
@@ -147,7 +148,11 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalCrystalCycleTickCommand or LocalInventoryDiscardCommand
                 or LocalAutomaticRepairCommand or LocalSevenBuffCommand or LocalHpMpRecoveryCommand or LocalCrystalSelectionCommand=>true,
             LocalAssetsMoveCommand move=>run.Phase==LocalDungeonPhase.Ready
-                &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>()),
+                &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>(),
+                    allowDungeonCargo:LocalDungeonOwlSummons.IsResultCargoMove(account,run,snapshot.Get<LocalDungeonSettlementState>(),move.Move)
+                        &&LocalDungeonOwlSummons.PreAuthorizedRoom(snapshot,account,run,snapshot.Get<LocalAssetsSnapshot>(),
+                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),move.Move) is not null,
+                    settlement:snapshot.Get<LocalDungeonSettlementState>()),
             LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand=>
                 LocalDungeonCommerceRules.LoadedRoom(account,run,snapshot.Get<LocalTownRecovery>()) is not null,
             LocalCashBuyCommand {AllowLivingDungeonPurchase:true}=>
