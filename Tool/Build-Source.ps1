@@ -10,7 +10,8 @@ param(
     [string]$RerunFailed='',
     [switch]$All,
     [switch]$List,
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [switch]$Fast
 )
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')
@@ -71,6 +72,7 @@ try {
     } else {
         $entryBuildArguments=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $entryNext 'BUILD.ps1'),'-Root',$entryNext,'-Configuration',$Configuration)
         if($Rebuild){$entryBuildArguments+='-Rebuild'}
+        if($Fast){$entryBuildArguments+='-Fast'}
         & $entryShell @entryBuildArguments
         if($LASTEXITCODE -ne 0){throw "Build failed (exit=$LASTEXITCODE)."}
     }

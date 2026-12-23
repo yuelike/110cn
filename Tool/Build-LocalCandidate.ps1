@@ -2,7 +2,8 @@
 param(
     [string]$Root = '',
     [switch]$DigestOnly,
-    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedSourceDigest
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedSourceDigest,
+    [switch]$Fast
 )
 
 # Dot-source this file to reuse Get-LocalSourceDigest without starting a build.
@@ -683,8 +684,11 @@ try {
     if (![IO.File]::Exists($buildScript)) { throw 'The current source is missing Tool/Build-Source.ps1.' }
     $shell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     Write-Host ('Building the isolated current source without running tests: ' + $candidate)
+    if ($Fast) { Write-Host '快速编译模式：仅编译服务端 Host 及其依赖，不编译测试工程 Serve100.Tests。' }
     Write-Host '本次编译使用已冻结的源码；构建期间的后续编辑将在下次编译生效。'
-    $build = Invoke-LocalCandidateNative $shell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $buildScript, '-Mode', 'CompileRun') $candidate
+    $buildArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $buildScript, '-Mode', 'CompileRun')
+    if ($Fast) { $buildArguments += '-Fast' }
+    $build = Invoke-LocalCandidateNative $shell $buildArguments $candidate
     [IO.File]::WriteAllText((Get-LocalCandidateChildPath $run 'build.stdout.log'), $build.Stdout, [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Get-LocalCandidateChildPath $run 'build.stderr.log'), $build.Stderr, [Text.UTF8Encoding]::new($false))
     if ($build.Stdout) { Write-Host $build.Stdout.TrimEnd("`r", "`n") }
@@ -697,6 +701,17 @@ try {
     $candidateArtifacts = Get-LocalCandidateChildPath $candidate 'Server/artifacts'
     $candidateHost = Get-LocalCandidateChildPath $candidateArtifacts 'bin/Serve100.Host/release/Serve100.Host.dll'
     if (![IO.File]::Exists($candidateHost)) { throw 'Candidate compilation did not produce the Release Host DLL.' }
+    # Host loads these supplemental 110CN tables from its own Data/110CN directory.
+    # dotnet build does not copy them, so include them in the deployed artifact set
+    # (and its receipt) for both full and fast builds.
+    $supplementalData = Get-LocalCandidateChildPath $candidate 'Server/Data/110CN'
+    if ([IO.Directory]::Exists($supplementalData)) {
+        $hostRelease = Get-LocalCandidateChildPath $candidateArtifacts 'bin/Serve100.Host/release'
+        $deployedData = Get-LocalCandidateChildPath $hostRelease 'Data'
+        [IO.Directory]::CreateDirectory($deployedData) | Out-Null
+        Copy-Item -LiteralPath $supplementalData -Destination $deployedData -Recurse -Force
+        Assert-LocalCandidateNoReparse $hostRelease (Join-Path $deployedData '110CN')
+    }
     $hostHash = Get-LocalCandidateFileHash $candidateHost
     $next = Get-LocalCandidateChildPath $initial.Root 'Server'
     $installedArtifacts = Get-LocalCandidateChildPath $next 'artifacts'
@@ -709,7 +724,8 @@ try {
     $pendingReceipt = Get-LocalCandidateChildPath $runtime ('.installed-source-' + $runName + '.tmp')
     $previousReceipt = Get-LocalCandidateChildPath $run 'previous-installed-source.json'
     $failedReceipt = Get-LocalCandidateChildPath $run 'failed-installed-source.json'
-    $receiptJson = ([ordered]@{ Schema = 1; SourceDigest = $initial.SourceDigest; SourceCommit = $initial.SourceCommit; CandidateDigest = $snapshot.SourceDigest; DeploymentDigest = $deployment.SourceDigest; HostSHA256 = $hostHash; ServerBuildDigest = $serverBuildDigest; ServerArtifacts = @(Get-LocalServerArtifacts $candidate) } | ConvertTo-Json -Depth 6)
+    $buildMode = if ($Fast) { 'ServerOnly' } else { 'Full' }
+    $receiptJson = ([ordered]@{ Schema = 1; SourceDigest = $initial.SourceDigest; SourceCommit = $initial.SourceCommit; CandidateDigest = $snapshot.SourceDigest; DeploymentDigest = $deployment.SourceDigest; HostSHA256 = $hostHash; ServerBuildDigest = $serverBuildDigest; BuildMode = $buildMode; ServerArtifacts = @(Get-LocalServerArtifacts $candidate) } | ConvertTo-Json -Depth 6)
     [IO.File]::WriteAllText($pendingReceipt, $receiptJson, [Text.UTF8Encoding]::new($false))
     $oldArtifactsMoved = $false
     $newArtifactsMoved = $false

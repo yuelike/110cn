@@ -68,7 +68,7 @@ ClientDelegatedCombatEnabled明确启用旧服本地战斗模式：客户端计�
 
 复制候选期间若源码发生编辑、增加、删除或改名，入口会重新获取完整清单并复制，最多自动尝试5次，清除上轮复制的过期文件；只有逐文件校验及源清单复核通过才开始编译。持续编辑导致无法冻结时明确停止，保留原安装与排错材料，待编辑结束后重试。权限、路径边界等其他错误不作为源码变化忽略；候选冻结后的修改、运行配置及资源变化仍按上述安装保护处理。
 
-只想编译或测试可单独运行BUILD.bat、TEST.bat --suite basic，basic仍使用独立合成资源。准备修改按[AGENTS](../AGENTS.md)、[CONTRIBUTING](../CONTRIBUTING.md)、[RepairGuide](RepairGuide.md)选择模块；实际检查见[Testing](Testing.md)。
+只想编译或测试可单独运行BUILD.bat、TEST.bat --suite basic，basic仍使用独立合成资源。仅需快速迭代服务端时可运行根目录 `快速编译服务端.bat` 或 `Tool/Build-LocalCandidate.ps1 -Fast`：它只编译 Host 及其 Protocol/Game/Infrastructure 依赖，不编译 `Serve100.Tests` 也不生成 Tests 的构建身份收据，仍使用相同的冻结源码、校验、原子部署和失败回滚；快速模式后运行测试或正式发布前须再用全量模式编译一次。准备修改按[AGENTS](../AGENTS.md)、[CONTRIBUTING](../CONTRIBUTING.md)、[RepairGuide](RepairGuide.md)选择模块；实际检查见[Testing](Testing.md)。
 
 ## 清理临时产物
 

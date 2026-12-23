@@ -3,7 +3,8 @@ param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
     [string]$Root = $PSScriptRoot,
     [switch]$Rebuild,
-    [string]$RequestPath
+    [string]$RequestPath,
+    [switch]$Fast
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = [IO.Path]::GetFullPath($Root)
@@ -24,6 +25,21 @@ function Invoke-FrameworkBuildCommand([string]$File, [string[]]$Arguments) {
 Push-Location -LiteralPath $taskRoot
 try {
     $taskRequestArguments = if ($RequestPath) { @('-RequestPath',$RequestPath) } else { @() }
+    if ($Fast) {
+        # 快速模式只编译 Host 及其 ProjectReference 依赖（Protocol/Game/Infrastructure），
+        # 不编译 Serve100.Tests，因此也不需要 Tests 专用的 Embedded BuildIdentity。
+        if ($RequestPath) { throw 'Fast mode does not support test request receipts.' }
+        Invoke-FrameworkBuildCommand $taskShell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$taskIdentityTool,
+            '-Mode','Capture','-Root',$taskRoot,'-Output',$taskPending,'-Configuration',$Configuration)
+        Invoke-FrameworkBuildCommand 'dotnet' @('build',(Join-Path $taskRoot 'src/Serve100.Host/Serve100.Host.csproj'),
+            '--configuration',$Configuration,'--nologo','--no-incremental','-warnaserror','-m:1','-nr:false','-p:UseSharedCompilation=false')
+        # Fast mode is a development-only build: record the source identity for
+        # diagnostics, but never write the Tests build-verified receipt.
+        [IO.File]::Copy($taskPending,(Join-Path $taskBuildDirectory 'identity.json'),$true)
+        [IO.File]::Copy($taskPending,$taskIdentity,$true)
+        Write-Host ('Fast server-only build completed ('+$Configuration+'): Host, Protocol, Game and Infrastructure; Serve100.Tests was not built.')
+        exit 0
+    }
     $taskExistingIdentity = $taskIdentity
     if (![IO.File]::Exists($taskExistingIdentity)) { $taskExistingIdentity = Join-Path $taskBuildDirectory 'identity.json' }
     if (!$Rebuild -and [IO.File]::Exists($taskExistingIdentity)) {

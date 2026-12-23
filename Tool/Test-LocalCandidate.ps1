@@ -17,11 +17,12 @@ function Write-Fixture([string]$Relative, [string]$Text) {
 function Assert-Fixture([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
 }
-function Invoke-Fixture([string]$Scenario, [bool]$Success, [string]$ExpectedError = '', [string]$ExpectedSourceDigest = '') {
+function Invoke-Fixture([string]$Scenario, [bool]$Success, [string]$ExpectedError = '', [string]$ExpectedSourceDigest = '', [switch]$Fast) {
     $env:S9A1_CANDIDATE_FIXTURE_SCENARIO = $Scenario
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
         (Join-Path $Root 'Tool/Build-LocalCandidate.ps1'), '-Root', $fixture)
     if ($ExpectedSourceDigest) { $arguments += @('-ExpectedSourceDigest', $ExpectedSourceDigest) }
+    if ($Fast) { $arguments += '-Fast' }
     $result = Invoke-LocalCandidateNative $shell $arguments $fixture
     [IO.File]::WriteAllText((Join-Path $run ($Scenario + '.stdout.log')), $result.Stdout, $utf8)
     [IO.File]::WriteAllText((Join-Path $run ($Scenario + '.stderr.log')), $result.Stderr, $utf8)
@@ -42,7 +43,7 @@ try {
     Write-Fixture 'Server/Data/resource-manifest.json' '{}'
     Write-Fixture 'Server/Data/Pvf/Script.pvf' 'synthetic resource, not a real PVF'
     Write-Fixture 'Tool/Build-Source.ps1' @'
-param([string]$Mode)
+param([string]$Mode, [switch]$Fast)
 $ErrorActionPreference = 'Stop'
 $candidate = Split-Path -Parent $PSScriptRoot
 $main = $env:S9A1_CANDIDATE_FIXTURE_ROOT
@@ -62,7 +63,12 @@ switch ($scenario) {
     'LocalConfigChange' { [IO.File]::WriteAllText((Join-Path $main 'Server/config/local.json'), '{"Changed":true}') }
     'ResourceChange' { [IO.File]::WriteAllText((Join-Path $main 'Server/Data/Pvf/Script.pvf'), 'different synthetic resource') }
 }
-Write-Output ('Synthetic compilation: ' + $Mode)
+if ($Fast) {
+    if ($Mode -ne 'CompileRun') { throw 'Synthetic Fast requires Mode CompileRun.' }
+    Write-Output 'Synthetic fast server-only compilation: tests skipped'
+} else {
+    Write-Output ('Synthetic compilation: ' + $Mode)
+}
 '@
     [void](Invoke-LocalCandidateGit $fixture @('add', '.'))
     [void](Invoke-LocalCandidateGit $fixture @('-c', 'user.name=Candidate Snapshot Test', '-c', 'user.email=candidate@example.invalid', 'commit', '-qm', 'synthetic fixture'))
@@ -192,6 +198,22 @@ Write-Output ('Synthetic compilation: ' + $Mode)
         (Get-LocalCandidateFileHash $receiptFile) -ceq $receiptHash) 'Source-bound build changed the installed artifacts or receipt'
     Write-Fixture 'Server/src/example.cs' 'later source'
     $passed++; Write-Output 'PASS: a guarded build refuses current source changes and preserves program rollback boundaries'
+
+    # Fast mode forwards -Fast to the frozen build script, records the mode and keeps
+    # the same atomic deployment/rollback guarantees. The real Host-only compile is
+    # covered by the dedicated integration build, not by this synthetic fixture.
+    Write-Fixture 'Server/src/example.cs' 'initial source'
+    $fastFrozen = Get-LocalCandidateSourceState $fixture
+    Invoke-Fixture 'SourceChange' $true '' '' -Fast
+    $fastReceipt = [IO.File]::ReadAllText($receiptFile) | ConvertFrom-Json
+    Assert-Fixture ($fastReceipt.BuildMode -ceq 'ServerOnly') 'Fast build receipt did not record ServerOnly mode'
+    Assert-Fixture ($fastReceipt.SourceDigest -ceq $fastFrozen.SourceDigest) 'Fast build receipt lost the frozen source identity'
+    Assert-Fixture ([IO.File]::ReadAllText($hostFile) -ceq 'initial source') 'Fast build did not deploy the frozen snapshot'
+    $fastLog = [IO.File]::ReadAllText((Join-Path $run 'SourceChange.stdout.log'))
+    Assert-Fixture ($fastLog.Contains('Synthetic fast server-only compilation: tests skipped')) 'Fast mode did not forward -Fast to Build-Source.ps1'
+    Write-Fixture 'Server/src/example.cs' 'initial source'
+    Assert-Fixture (Test-LocalServerBuildReusable $fixture $fastReceipt) 'Fast build receipt must stay reusable while server inputs are unchanged'
+    $passed++; Write-Output 'PASS: fast mode forwards -Fast, records ServerOnly receipt and keeps frozen-source atomic deployment'
 
     $backup = Join-Path $fixture 'Work/mysql-backup'
     [IO.Directory]::CreateDirectory($backup) | Out-Null
