@@ -1,0 +1,167 @@
+{
+  "domain": "client_protocol_audit",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 66,
+      "name_cn": "每周PVP经验请求",
+      "name_en": "ENUM_CMDPACKET_REQUEST_PVPEXP_OF_WEEK",
+      "domain": "dungeon_combat",
+      "logical_len": "0",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x42473f0",
+        "0x4247488"
+      ],
+      "server_status": "missing",
+      "server_handler": null,
+      "wire_layout": "空载荷：0x4247488 调用 FUN_591da00 后紧接 FUN_591e6f0 提交，期间没有任何写包调用。",
+      "notes": "旧自动扫描未归因：发送点位于链式 UNWIND 子块，opcode 由 lea ebx,[rax+0x35] 在 eax==0xd 的校验分支内算出 0x42。发送前校验 [rsi+0x1024]==0，发送后置 1。客户端未注册 ACK66；NOTI66 已注册消费者 0x3fcec10（ENUM_NOTIPACKET_CERA_SPECIALITEM）。仅静态证实发送行为与空体，业务语义待动态验证。",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 68,
+      "name_cn": "公会创建资格确认请求",
+      "name_en": "ENUM_CMDPACKET_CALL_GUILD_CREATE_RIGHT",
+      "domain": "social_guild",
+      "logical_len": "4",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x54762f0",
+        "0x547650f"
+      ],
+      "server_status": "implemented",
+      "server_handler": "LocalGuildCreationModule.Create (op=68)，Client110GameplayRoutes.cs:410-411 ApplyAdapter 挂载",
+      "wire_layout": "U32(1)：0x547650f 发送后由 FUN_591e880 经 FUN_591e710 写 4 字节值 1（lea edx,[rbx-0x43]，rbx=0x44），再 FUN_591e6f0 提交。",
+      "notes": "旧自动扫描未归因：opcode 在 FUN_54762f0 内由 lea ebx,[rdx+0x44]（edx==0）算出 0x44；发送前要求 [rdi+0x704]==1 且两段 UTF-16 串比较相等。服务端 LocalGuildCreationPackets 对 68 以 LocalGuildPackets.Read(68) 读取并要求 Argument==1，与客户端写 U32(1) 一致；知识库自动路由解析把 ApplyAdapter 挂载误标为 missing。ACK68 已注册消费者 0x3f74030（test dl,dl 分支）。",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2159,
+      "name_cn": "AntiBot反外挂心跳上报",
+      "name_en": "ENUM_CMDPACKET_ANTIBOT",
+      "domain": "entry_assets",
+      "client_rvas": [
+        "0x5953480",
+        "0x45ced3c",
+        "0x45cedb3"
+      ],
+      "notes": "补充发送链：0x5953480 为 CNAntiBotSystem::SendDataToSvr，在 0x59536ad/0x59536f1 调 FUN_5954a80 将组好的 0x86f 包写入内部环形缓冲（+0x438）；CNGameCore::Proc（0x45ce0f0）在 0x45ced3c、0x45cedb3 经 FUN_45d8b80 出队后以 FUN_591da00 发出。两处为出站发送点，已核对调用目标原始字节 e8 -> 0x591da00。",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1872,
+      "name_cn": "装扮市场兑换请求",
+      "name_en": "ENUM_CMDPACKET_AVATAR_MARKET_EXCHANGE",
+      "domain": "inventory_assets",
+      "logical_len": "45",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x1584fb0",
+        "0x1582840",
+        "0x158285a"
+      ],
+      "notes": "补充通用发送包装 FUN_1582840(ecx=opcode, rdx=payload)：发送后固定写 0x2d=45 字节负载并提交。唯一调用点 0x15845e9 位于 FUN_1584310，ecx=0x750(1872)，负载为 [rsi+0x268]。ACK1872 已注册消费者 0x15a5e10。45B 为静态写入长度，字段布局未进一步拆分。 调用者 FUN_1584310 内嵌路径 ChnAvatarMarket/ChnAvatarChangeWindow.cpp；已存在的生产者 FUN_1584fb0 发送点 0x1584ff8 也归 C1872。",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x42473f0",
+      "name": "C66_RequestPvpExpOfWeekSender",
+      "class_or_module": "PVPEXP_OF_WEEK",
+      "domain": "dungeon_combat",
+      "summary_cn": "C66 发送函数（0x42473f0..0x4247f9e），唯一 C2S 发送点 0x4247488；由 FUN_4254f00 在 0x42557d5 调用。路径：call 0x5a50470 返回 1 -> 0x5230e00 返回 0xd -> [rsi+0x1024]==0 -> lea ebx,[rax+0x35]=0x42 -> FUN_591da00 发送空体并提交，随后置 [rsi+0x1024]=1。无 ACK66 注册。",
+      "key_offsets": "0x424747a lea ebx,[rax+0x35]; 0x4247488 call FUN_591da00; 0x424748d call FUN_591e6f0; 0x4247492 mov byte [rsi+0x1024],1",
+      "related_opcodes": [
+        "C66"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "rva": "0x54762f0",
+      "name": "C68_GuildCreateRightRequestSender",
+      "class_or_module": "CALL_GUILD_CREATE_RIGHT",
+      "domain": "social_guild",
+      "summary_cn": "C68 发送函数（0x54762f0..0x5476a9e），发送点 0x547650f。0x54764f8 校验 [rdi+0x704]==1，且 edx==0 时 lea ebx,[rdx+0x44]=0x44；发送后 FUN_591e880 写入 U32(1)（lea edx,[rbx-0x43]）并 FUN_591e6f0 提交。无直接 call 调用方，地址出现在 vtable/数据引用 0xac56c10。",
+      "key_offsets": "0x5476501 lea ebx,[rdx+0x44]; 0x547650f call FUN_591da00; 0x547651c lea edx,[rbx-0x43]; 0x547651f call FUN_591e880; 0x5476524 call FUN_591e6f0",
+      "related_opcodes": [
+        "C68",
+        "ACK68"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "rva": "0x5953480",
+      "name": "CNAntiBotSystem::SendDataToSvr",
+      "class_or_module": "CNAntiBotSystem",
+      "domain": "entry_assets",
+      "summary_cn": "C2159 组包入口：在 0x595359f/0x59535d1 写入 opcode 0x86f，经 FUN_5954a80 入队到内部环形缓冲；真正出站由 CNGameCore::Proc(0x45ce0f0) 在 0x45ced3c/0x45cedb3 出队后调用 FUN_591da00 完成。内含内嵌源码路径字符串 CNAntiBot.cpp。同函数 0x595472c 是 C898 ANTIBOT_DELAY_LOG 的发送点（已由自动扫描归因）。",
+      "key_offsets": "0x595359f mov dword [r15],0x86f; 0x59536ad call FUN_5954a80; 0x59536f1 call FUN_5954a80; 0x45ced3c/0x45cedb3 call FUN_591da00",
+      "related_opcodes": [
+        "C2159",
+        "C898"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    },
+    {
+      "rva": "0x1582840",
+      "name": "C2S_GenericSendWithFixedPayload",
+      "class_or_module": "ChnAvatarChangeWindow",
+      "domain": "inventory_assets",
+      "summary_cn": "通用发包包装：ecx=opcode，rdx=负载指针。调用 FUN_591da00 发送后经 FUN_591e710 写入 r8d=0x2d(45) 字节并提交。唯一调用点 0x15845e9 在 FUN_1584310 内以 ecx=0x750(C1872) 调用，负载 [rsi+0x268]。 唯一调用者 FUN_1584310 内嵌源码路径字符串 ChnAvatarMarket/ChnAvatarChangeWindow.cpp，佐证为装扮市场/换装窗口的通用发包包装。",
+      "key_offsets": "0x1582857 movzx edx,bx; 0x158285a call FUN_591da00; 0x1582867 mov r8d,0x2d; 0x1582870 call FUN_591e710",
+      "related_opcodes": [
+        "C1872"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_c2s_send_site_static_coverage_audit_20261223",
+      "domain": "client_protocol_audit",
+      "title": "110CN C2S 发送点全段静态覆盖审计与新增归因（2026-12-23）",
+      "sequence_summary": "对重建候选 DNF.exe 全部可执行节（.text 0x1000..0x7467000 与 .tvm0 0xce8f000..0xddf5000）原始字节扫描 E8 rel32 指向 FUN_591da00：共 3095 处（.text 3046、.tvm0 49），无 E9 尾跳。旧自动扫描已归因 3004 处（1297 opcode）。.tvm0 49 处中 37 处前 8 字节为 48 8b 52 18 48 8b 24 24 且后 4 字节为 48 8d a4 24，是 VM-exit 恢复现场后转发的调度桩，不构成独立生产者；余 12 处为内嵌真实调用（0xd428f59, 0xd429a34(C117 已有精标), 0xd4686c6, 0xd4f4fe3, 0xd5242d9, 0xd547e40, 0xd5ce46e, 0xd5ce4e4, 0xd5ce597, 0xd5ce6d6, 0xd6cbb37, 0xd6cbc0c），其 opcode 来自 VM 寄存器上下文，静态未能直接归因，保持待查。.text 42 处未归因：17 处位于已登记生产者根函数内（含 0x45cf255 经复核仍为 C108 REPORT_4_HACK，不是新 opcode）；25 处位于 25 个新根函数，已人工归因 28 个调用点（含 4 个跨到已有生产者）至 13 个 opcode。新增缺失协议：C66（空体，无 ACK66）、C68（U32(1)，服务端已由 LocalGuildCreationModule 挂载）。",
+      "pitfalls": "1) .tvm0 的 VM-exit 调度桩紧邻 call FUN_591da00，不能按地址直接当作新发送器；2) 链式 UNWIND 子块（如 0x73b666->根 0x73b630、0x18ecaa6->根 0x18eca70）与经 lea reg,[reg+imm] 计算 opcode 的分支会被旧寄存器常量追踪漏掉；3) CNGameCore::Proc 的 0x45cf255 处 edi 来自 0x45ce90a mov edi,0x6c，是 C108 的重发点，不可归给 C2159；4) C2159 真正出站在 CNGameCore::Proc 的队列出队路径，0x5953480 只是组包入队入口；5) C68 服务端已实现但自动路由解析器不识别 ApplyAdapter 挂载，数据库状态需以人工复核为准。",
+      "related_opcodes": [
+        "C66",
+        "C68",
+        "C2159",
+        "C1872",
+        "C117",
+        "C7",
+        "C12",
+        "C15",
+        "C21",
+        "C42",
+        "C64",
+        "C72",
+        "C81",
+        "C96",
+        "C108"
+      ],
+      "related_rvas": [
+        "0x42473f0",
+        "0x4247488",
+        "0x54762f0",
+        "0x547650f",
+        "0x45ced3c",
+        "0x45cedb3",
+        "0x45cf255",
+        "0x5953480",
+        "0x1582840",
+        "0x158285a",
+        "0xd429a34"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 x64 静态反汇编（Work/re-inspect 工具链，2026-12-23）"
+    }
+  ]
+}

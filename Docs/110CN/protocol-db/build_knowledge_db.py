@@ -53,9 +53,14 @@ WORKTREE_ROOT = SCRIPT_DIR.parents[2]  # .../worktrees/bridge-110cn-20261123
 SERVER_SRC_ROOT = WORKTREE_ROOT / "Server" / "src"
 
 DNF_EXE_PATH = Path(
-    r"C:\Games\110CN\analysis-20261123\startup-recovery\reconstructed-candidate-20261123-221604\DNF.exe"
+    os.environ.get(
+        "DNF110_EXE_PATH",
+        r"C:\Games\110CN\analysis-20261123\startup-recovery\reconstructed-candidate-20261123-221604\DNF.exe",
+    )
 )
-INDEX_110CN_DIR = Path(r"C:\Games\110CN\analysis-20261123\index-110cn")
+INDEX_110CN_DIR = Path(
+    os.environ.get("DNF110_INDEX_DIR", r"C:\Games\110CN\analysis-20261123\index-110cn")
+)
 
 DB_PATH = SCRIPT_DIR / "dnf110_knowledge.db"
 OVERRIDES_DIR = SCRIPT_DIR / "overrides"
