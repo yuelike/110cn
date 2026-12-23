@@ -169,9 +169,11 @@ public static class LocalQuestTicketRules
         int scopeLevelCap=ticket.Kind==LocalQuestTicketKind.Epic?epicCap:ticket.Kind==LocalQuestTicketKind.Gm?Math.Min(90,(int)character.Level):character.Level;
         var scoped=ticket.Kind==LocalQuestTicketKind.AnyQuest
             ?explicitIds.Select(id=>catalog.GetValueOrDefault(id)).OfType<LocalQuestTicketQuestDefinition>():definitions.Where(Scope);
-        // 同级先处理二觉身份才能领取的卷轴任务，再结算三觉奖励。否则 6423 会抢在 12313 前改变觉醒阶段。
+        // 全任务券需先完成仍要求二觉身份的卷轴任务，再结算三觉奖励。否则同级的 6423 会按 ID
+        // 抢在 12313 前把觉醒阶段推到三觉，导致卷轴任务、级联 6413 与二觉主动折扣一起丢失。
+        // 该顺序不能只看 VerifiedPerfectAll110：其他 110 全任务券同样会一次清扫三觉链。
         var candidates=scoped.OrderBy(q=>q.MinimumLevel)
-            .ThenBy(q=>ticket.VerifiedPerfectAll110&&q.AwakeningAward?.Stage==3)
+            .ThenBy(q=>ticket.Kind==LocalQuestTicketKind.All&&q.AwakeningAward?.Stage==3)
             .ThenBy(q=>q.Id).ToArray();
         var selectedIds=candidates.Select(q=>q.Id).ToHashSet();
         var children=new Queue<ushort>(candidates.SelectMany(q=>q.Children));

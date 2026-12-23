@@ -44,6 +44,7 @@ internal static partial class LocalGameplayRulesTests
         yield return("Gameplay automatic awakening SQLite recovery rollback owner fence reconnect and atomic page switch",()=>AutomaticAwakeningStorage(false));
         yield return("Gameplay automatic awakening online contract activation restores pages before native skill projection",AutomaticAwakeningContractProjection);
         yield return("Gameplay automatic awakening contract purchase keeps exact commerce replay without double payment",AutomaticAwakeningPurchaseReplay);
+        yield return("Gameplay automatic awakening legacy 110 all-quest ticket repair covers every verified all-quest coupon and ignores other tickets",AutomaticAwakeningTicketRepair);
     }
     private static Task AutomaticAwakeningRestore()
     {
@@ -142,6 +143,54 @@ internal static partial class LocalGameplayRulesTests
         Check.Equal((byte)4,replaced.DuelSkills!.Skills.Single().Level);Check.Equal(profile.Progression.Sp,replaced.Progression.Sp);
         return Task.CompletedTask;
     }
+    private static Task AutomaticAwakeningTicketRepair()
+    {
+        var catalog=new AutomaticAwakeningCatalog();var now=new DateTimeOffset(2026,12,23,12,0,0,TimeSpan.Zero);
+        // 老存档形态：二觉主动 238 已付费学到 2 级，三觉任务 6423 已完成但 12313/6413 未完成，
+        // 全任务券只留下冷却记录（QuestTicketCooldowns），能力来自真实用券结果。
+        var quests=LocalQuestState.Empty with
+        {
+            Cleared=ImmutableDictionary<ushort,byte>.Empty
+                .Add(12301,1).Add(6420,1).Add(6421,1).Add(6422,1).Add(6423,1)
+        };
+        var original=AutomaticProfile() with
+        {
+            Skills=[new(238,2,7)],Quests=quests,
+            Progression=LocalProgressionState.Empty with {GrowType=0x33,Sp=99,Tp=7,Hp=100,Mp=80}
+        };
+        var power=new LocalCharacter(1,0,"AUTOMATIC",0,110,1,0,new(ImmutableDictionary<string,long>.Empty),38,0,0,0,0,0,""){Gameplay=original};
+        static LocalAccountSnapshot AccountWith(LocalCharacter c)=>LocalAccountSnapshot.Empty(Guid.NewGuid())
+            with {Selected=c,Characters=[c]};
+        // 所有可用的 110 级全任务券模板在用过之后都会触发旧档修复。
+        foreach(uint ticketId in new uint[]{490033795,490033276,490033539,490031840,490031651,490031532,
+            490029508,490029399,490028235,490027958,490027729,490027364,10350617,10347798,
+            10339441,10339004,10336589,10334821,10319239})
+        {
+            var aged=original with {QuestTicketCooldowns=ImmutableDictionary<uint,long>.Empty.Add(ticketId,123456789)};
+            var account=AccountWith(power with {Gameplay=aged});
+            var restored=LocalAutomaticAwakeningRules.Recover(account,catalog,now);
+            Check.True(restored.Quests.Cleared.GetValueOrDefault((ushort)6413)==1,$"ticket {ticketId} did not repair 6413");
+            Check.True(restored.Quests.Cleared.GetValueOrDefault((ushort)12313)==1,$"ticket {ticketId} did not repair 12313");
+            Check.True(restored.Skills.Single(s=>s.Id==238).Level>2,$"ticket {ticketId} did not restore discounted rank");
+            var again=LocalAutomaticAwakeningRules.Recover(AccountWith(power with {Gameplay=restored}),catalog,now);
+            Check.True(ReferenceEquals(restored,again),$"ticket {ticketId} second recovery was not idempotent");
+        }
+        // 无关票（任意任务券/100 级全任务券/频道测试券）以及没有用券记录的存档不应凭空补任务。
+        foreach(uint other in new uint[]{490033796,490021624,10327587,490017395,490710141,0})
+        {
+            var aged=original with {QuestTicketCooldowns=other==0?ImmutableDictionary<uint,long>.Empty:ImmutableDictionary<uint,long>.Empty.Add(other,123456789)};
+            var repaired=LocalAutomaticAwakeningRules.Recover(AccountWith(power with {Gameplay=aged}),catalog,now);
+            Check.True(!repaired.Quests.Cleared.ContainsKey((ushort)6413)&&!repaired.Quests.Cleared.ContainsKey((ushort)12313),$"ticket {other} falsely repaired");
+            Check.Equal((byte)2,repaired.Skills.Single(s=>s.Id==238).Level);
+        }
+        // 用券修复只补 6413/12313 标志与折扣，不补发卷轴物品，也不改走券以外的任务链。
+        var agedTicket=original with {QuestTicketCooldowns=ImmutableDictionary<uint,long>.Empty.Add(490033795,123456789)};
+        var after=LocalAutomaticAwakeningRules.Recover(AccountWith(power with {Gameplay=agedTicket}),catalog,now);
+        Check.True(after.Quests.Cleared.ContainsKey((ushort)6420)&&after.Quests.Cleared.ContainsKey((ushort)6423));
+        Check.True(!after.Quests.Active.ContainsKey((ushort)6413)&&!after.Quests.Active.ContainsKey((ushort)12313));
+        return Task.CompletedTask;
+    }
+
     private static async Task AutomaticAwakeningStorage(bool mysql)
     {
         await using var fixture=mysql?await QuestCinematicTests.Fixture.CreateMySql():await QuestCinematicTests.Fixture.Create("automatic-awakening");

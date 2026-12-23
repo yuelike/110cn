@@ -19,6 +19,7 @@ internal static class QuestTicketRuleTests
         yield return("Quest ticket item candidates qualify the owned source and skip cascades",OwnedCandidates);
         yield return("DPL upper coupon restores only the retired upper-stage endpoint and functional scroll",DplUpper);
         yield return("Verified all-quest ticket clears chained chapters whose prerequisites it also clears",AllTicketsSweepOwnPrerequisites);
+        yield return("All-quest tickets clear the second-awakening scroll before the third-awakening reward changes the stage",AllTicketsKeepScrollBeforeStageThree);
         yield return("Quest ticket source qualification delegates expiry checks to LocalFixedExpirationPolicy",ExpirationPolicyDelegation);
     }
 
@@ -279,6 +280,41 @@ internal static class QuestTicketRuleTests
         Check.Throws<InvalidDataException>(()=>Complete(Character(),Ticket(LocalQuestTicketKind.Quest),side));
         return Task.CompletedTask;
     }
+
+    private static Task AllTicketsKeepScrollBeforeStageThree()
+    {
+        // 110CN 阿修罗二觉→三觉资源结构：12313「领悟者卷轴」要求二觉身份并级联 6413，
+        // 6423「真正的觉醒 (4/4)」奖励 stage 3。曾只对 VerifiedPerfectAll110 排序，
+        // 其他 110 全任务券会按 ID 先清 6423，把 12313 挡在阶段变化之外。
+        var scroll=Quest(12313,100,"achievement") with
+        {
+            ObjectiveType="meet npc",Name="领悟者卷轴",AdvancementChain=4,CascadeClear=[6413],Collisions=[6413],
+            Required=[[12301]]
+        };
+        var stage3=Quest(6423,100,"achievement") with
+        {
+            ObjectiveType="meet npc",Name="真正的觉醒 (4/4)",AdvancementChain=4,AwakeningAward=new(-1,-1,3),
+            Required=[[6422]]
+        };
+        var c=Character(100,0x24) with {Level=110};
+        c=c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with
+        {
+            Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(12301,1).Add(6420,1).Add(6421,1).Add(6422,1)
+        }}};
+        foreach(uint ticketId in new uint[]{490033795,490033276,490033539,10319239,10334821,490027364,490031840,10350617})
+        {
+            var ticket=new LocalQuestTicketDefinition(ticketId,LocalQuestTicketKind.All,Hash,110,255,ushort.MaxValue,["village"],1000,[],false,101)
+                {VerifiedPerfectAll110=ticketId==10319239};
+            var result=Complete(c,ticket,scroll,stage3,Quest(12301,100,"achievement"));
+            Check.True(result.Completed.Contains((ushort)12313),$"ticket {ticketId} skipped 12313");
+            Check.True(result.Completed.Contains((ushort)6413),$"ticket {ticketId} missed cascade 6413");
+            Check.Equal((byte)0x34,result.Character.Gameplay.Progression.GrowType);
+            Check.Equal((byte)1,result.Character.Gameplay.Quests.Cleared[(ushort)12313]);
+            Check.Equal((byte)1,result.Character.Gameplay.Quests.Cleared[(ushort)6413]);
+        }
+        return Task.CompletedTask;
+    }
+
 
     private sealed class SkillCatalog : ILocalSkillCatalog    {
         public bool SupportsBranch(byte job,byte grow)=>job==0&&grow==1;

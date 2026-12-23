@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 
 namespace Serve100.Game;
@@ -10,6 +11,16 @@ public sealed record LocalAutomaticAwakeningRecoverCommand(bool PreserveCommerce
 
 public static class LocalAutomaticAwakeningRules
 {
+    // 110CN 资源中带 [all quest clear]、最低等级 110 且可用的全任务券模板。
+    // 这类券的冷却记录只会由实际成功使用该券写入；旧档修复据此判断曾经用过全任务券。
+    // 490017395 为频道测试券、490033796 为任意任务券、10327587/490021624 为 100 级券，均不在此列。
+    private static readonly FrozenSet<uint> LegacyAllQuest110Tickets=new uint[]
+    {
+        10319239u,10334821u,10336589u,10339004u,10339441u,10347798u,10350617u,
+        490027364u,490027729u,490027958u,490028235u,490029399u,490029508u,
+        490031532u,490031651u,490031840u,490033276u,490033539u,490033795u
+    }.ToFrozenSet();
+
     // Native reason12 also covers second-awakening skills whose quest discount
     // makes their SP cost zero. These ranks must be supplied by the server;
     // the skill window deliberately refuses manual changes in that state.
@@ -85,10 +96,11 @@ public static class LocalAutomaticAwakeningRules
         // an existing duel page does not receive its +5 learning allowance.
         var profile=LocalSkillMasterRules.Expire(account,original,catalog,now);
         bool master=LocalPremiumRules.Remaining(account.Premium,LocalPremiumRules.SkillMaster,now)>0;
-        // 旧版全任务券可能先完成三觉，漏掉卷轴任务及其级联折扣。只修复有用券记录且整条三觉链已完成的存档。
+        // 全任务券一次清扫时可能按旧排序先完成三觉奖励 6423，漏掉仍需二觉身份的卷轴任务 12313
+        // 及其级联 6413 的永久折扣。只修复确实用过 110 全任务券、三觉已完成且卷轴/折扣链缺失的存档。
         var quests=profile.Quests;
         if(character.Level>=110&&profile.Progression.GrowType>>4==3
-            &&profile.QuestTicketCooldowns.ContainsKey(10319239)
+            &&LegacyAllQuest110Tickets.Any(profile.QuestTicketCooldowns.ContainsKey)
             &&quests.Cleared.GetValueOrDefault((ushort)6413)==0
             &&quests.Cleared.GetValueOrDefault((ushort)12313)==0
             &&!quests.Active.ContainsKey(6413)&&!quests.Active.ContainsKey(12313)
