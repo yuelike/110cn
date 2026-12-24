@@ -66,7 +66,8 @@ public static partial class Program
                     sp.GetService<ILocalQuestCatalog>(),
                     unlockSpecialChannelQuests:!options.Client110StrictEndgameGates,
                     connections:sp.GetService<LocalPlayerConnections>(),
-                    growth110:sp.GetService<ILocalClient110GrowthCatalog>());
+                    growth110:sp.GetService<ILocalClient110GrowthCatalog>(),
+                    festivalCatalog:sp.GetService<Client110FestivalCatalog>());
             });
             // Every durable local contract is served by the same MySqlStateStore owner.
             foreach(var storeContract in new[]{

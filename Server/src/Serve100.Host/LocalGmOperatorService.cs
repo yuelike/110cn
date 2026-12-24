@@ -28,7 +28,8 @@ public sealed partial class LocalGmOperatorService(string root,LocalGmPolicy pol
     LocalGmWeiyangMailRules? weiyangMail=null, LocalCommerceCatalog? commerce=null,
     Func<Guid,RouteContext?>? findOnlineContext=null, ILocalQuestCatalog? quests=null,
     bool unlockSpecialChannelQuests=false, LocalPlayerConnections? connections=null,
-    ILocalClient110GrowthCatalog? growth110=null) : BackgroundService
+    ILocalClient110GrowthCatalog? growth110=null,
+    Client110FestivalCatalog? festivalCatalog=null) : BackgroundService
 {
     private readonly ILocalGmOfflineGrantStore? offlineStore = offline;
     private readonly LocalPlayerConnections? playerConnections = connections;

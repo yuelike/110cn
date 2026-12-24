@@ -1,8 +1,10 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using Serve100.Game;
 using Serve100.Host;
+using Serve100.Infrastructure.Resources;
 
 namespace Serve100.Tests;
 
@@ -18,6 +20,7 @@ internal static class GmWebAdminTests
         yield return ("GM maintenance supports SP/TP set and rejects invalid or unrelated inputs", SkillPointRules);
         yield return ("GM catalog infers weapon subtypes, filters placeholders and remains v1 cache compatible", CatalogEnhancements);
         yield return ("GM audit log persists JSONL entries, filters with pagination and exports UTF-8 BOM CSV", AuditLog);
+        yield return ("GM activity management hot-switches only dynamic events, persists overrides and rejects restart-only or unknown events", ActivityManagement);
     }
 
     private static (LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) SyntheticOfflineState()
@@ -453,5 +456,110 @@ internal static class GmWebAdminTests
         Check.True(text.Contains("\"活动,补偿\"", StringComparison.Ordinal));
         Check.True(text.Contains("\"QuestChapter\"", StringComparison.Ordinal));
         return Task.CompletedTask;
+    }
+
+    private static async Task ActivityManagement()
+    {
+        const string json = """
+            {"schemaVersion":1,"enabledEvents":[
+              {"eventId":2666,"code":"dusky","name":"幽暗岛","enabled":true},
+              {"eventId":2370,"code":"daily","name":"每日签到","enabled":true},
+              {"eventId":2599,"code":"lottery","name":"节日抽奖","enabled":true},
+              {"eventId":4163,"code":"dumpling","name":"饺子馆","enabled":true},
+              {"eventId":2701,"code":"daphne","name":"达芙妮","enabled":true},
+              {"eventId":2682,"code":"unimplemented","name":"未实现活动","enabled":false}
+            ]}
+            """;
+        var catalog = Client110FestivalCatalog.Parse(json);
+        Check.True(catalog.IsRuntimeEnabled(2666));
+        Check.True(catalog.IsRuntimeEnabled(2370));
+        Check.False(catalog.IsRuntimeEnabled(2682));
+        Check.False(catalog.IsRuntimeEnabled(2701) && catalog.GetActiveEventIds().Contains((ushort)2701));
+        Check.True(catalog.DaphneEnabled);
+        Check.True(catalog.TrySetRuntimeEnabled(2666, false, out _));
+        Check.False(catalog.IsRuntimeEnabled(2666));
+        Check.False(catalog.GetActiveEventIds().Contains((ushort)2666));
+        Check.True(catalog.IsRuntimeEnabled(2370));
+        Check.True(catalog.TrySetRuntimeEnabled(2666, true, out _));
+        Check.True(catalog.GetActiveEventIds().Contains((ushort)2666));
+        Check.False(catalog.TrySetRuntimeEnabled(2682, true, out _));
+        Check.False(catalog.IsRuntimeEnabled(2682));
+        Check.False(catalog.TrySetRuntimeEnabled(2701, false, out _));
+        Check.True(catalog.DaphneEnabled);
+
+        // 真实 110CN 配置：7 个动态活动全部启用，特殊商店与启动期活动不在热白名单。
+        var real = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
+        foreach (ushort hot in new ushort[] { 2666, 2370, 313, 2208, 368, 851, 518 })
+            Check.True(real.IsRuntimeEnabled(hot) && real.GetActiveEventIds().Contains(hot), $"real config hot event {hot} must be active");
+        Check.True(real.IsRuntimeEnabled(2599) && real.IsRuntimeEnabled(2699) && real.IsRuntimeEnabled(4163));
+        Check.True(real.DaphneEnabled && !real.GetActiveEventIds().Contains((ushort)2701));
+
+        string root = Path.Combine(Program.Work, "gm-activity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        Guid database = Guid.NewGuid();
+        using (var service = new LocalGmOperatorService(root, new LocalGmPolicy([], operatorAllAccounts: true),
+            NullLogger<LocalGmOperatorService>.Instance, databaseId: database, festivalCatalog: catalog))
+        {
+            await service.StartAsync(default);
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var list = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activities"), timeout.Token, database);
+                Check.Equal("Ok", list.Status);
+                Check.Equal(6, list.Activities!.Length);
+                Check.Equal("Hot", list.Activities.Single(a => a.EventId == 2666).Mode);
+                Check.Equal("Restart", list.Activities.Single(a => a.EventId == 2599).Mode);
+                Check.Equal("Restart", list.Activities.Single(a => a.EventId == 4163).Mode);
+                Check.Equal("Restart", list.Activities.Single(a => a.EventId == 2701).Mode);
+                Check.Equal("Unimplemented", list.Activities.Single(a => a.EventId == 2682).Mode);
+                Check.False(list.Activities.Single(a => a.EventId == 2682).Enabled);
+
+                var disable = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activity")
+                    { EventId = 2666, Enabled = false, RequestId = Guid.NewGuid() }, timeout.Token, database);
+                Check.Equal("Updated", disable.Status);
+                Check.False(disable.Activity!.Enabled);
+                Check.False(catalog.IsRuntimeEnabled(2666));
+                Check.True(File.Exists(Path.Combine(root, "runtime", "gm-web", "activity-overrides.json")));
+
+                var replay = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activity")
+                    { EventId = 2666, Enabled = false, RequestId = Guid.NewGuid() }, timeout.Token, database);
+                Check.Equal("Unchanged", replay.Status);
+                Check.False(replay.Activity!.Enabled);
+
+                var restartOnly = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activity")
+                    { EventId = 2599, Enabled = false, RequestId = Guid.NewGuid() }, timeout.Token, database);
+                Check.Equal("Rejected", restartOnly.Status);
+                Check.True(catalog.IsRuntimeEnabled(2599));
+
+                var unknown = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activity")
+                    { EventId = 12345, Enabled = false, RequestId = Guid.NewGuid() }, timeout.Token, database);
+                Check.Equal("Rejected", unknown.Status);
+
+                var missingId = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activity")
+                    { EventId = 2666, Enabled = false }, timeout.Token, database);
+                Check.Equal("Rejected", missingId.Status);
+            }
+            finally { await service.StopAsync(default); }
+        }
+        // 重启后从覆盖文件恢复停用状态。
+        var restarted = Client110FestivalCatalog.Parse(json);
+        Check.True(restarted.IsRuntimeEnabled(2666));
+        LocalGmOperatorService.ApplyActivityOverrides(root, restarted);
+        Check.False(restarted.IsRuntimeEnabled(2666));
+        Check.True(restarted.IsRuntimeEnabled(2370));
+        // 非运营模式拒绝活动管理。
+        using (var limited = new LocalGmOperatorService(root, new LocalGmPolicy(["local"]),
+            NullLogger<LocalGmOperatorService>.Instance, databaseId: database, festivalCatalog: restarted))
+        {
+            await limited.StartAsync(default);
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var denied = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("activities"), timeout.Token, database);
+                Check.Equal("Forbidden", denied.Status);
+            }
+            finally { await limited.StopAsync(default); }
+        }
+        await Task.CompletedTask;
     }
 }

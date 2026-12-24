@@ -96,8 +96,14 @@ ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:17871:127.0.0.1:17871 user@host
 - 预览后逐条提交。请求在当前浏览器本地保留，排队或失联时应回到同一浏览器的操作记录核对并沿用原编号。配装并非整套原子操作。人工归档只结束跟踪，未核实请勿重发。账号、角色、库或来源变化时阻止原请求提交。请勿共享管理电脑的浏览器资料。
 - `maintenance` 的 `EditItem` 仅对 110CN 全账号运营后台开放。目标账号须离线，命令经原维护事务校验角色和账号资产版本、物品实例、模板、容器及格位。普通背包与仓库可调堆叠数量、强化、增幅、武器锻造及同容器空格移位。宠物、宠物装备与装扮支持背包内移位，宠物可调整饱食度。拒绝穿戴、锁定、过期和不适用的物品。
 - 任务管理复用 110 主线章节定位，要求目标角色在线进入城镇。此页不提供任意任务标志、掉率和数据库恢复操作。
+- “角色维护”页复用 `POST /api/s9a1/maintenance`，支持恢复疲劳至上限、设置账号契约（霸王/达人/黑钻/晶/成长，0–3650 天，0 为清空）、清理邮件（最多 100 个编号，未领取金币或未过期附件须显式强制删除并会丢弃内容）及点券/金币/复活币增减。所有维护请求经服务端校验、二次核对后提交，成功必须 `readBack=true` 且回读维护回执，并写入服务端审计；仍沿用本机待核对记录。
+- “在线与公告”页展示服务端在线连接表并每 5 秒刷新，可向全服在线或指定在线角色发送屏幕公告（GBK 最多 512 字节），或踢下线（仅断开连接，不删除存档）。公告与踢下线为即时运维操作，不进入本机邮件待核对队列，但写入服务端审计。
+- “服务端审计”页读取 `GET /api/s9a1/audit`，可按账号、操作类型、关键字筛选并分页；`GET /api/s9a1/audit/csv` 导出带 BOM 的 CSV。记录来自服务端 `runtime/gm-web/audit.jsonl`，操作类型包括 `ItemMail`、`GoldMail`、`WeiyangMail`、`Credit`、`QuestChapter`、`Notice`、`Kick`、`Activity` 以及维护 kind 名称（如 `EditItem`、`RestoreFatigue`、`SetContract`、`DeleteMails`、`WalletDelta`）。
+- “活动管理”页展示 `festival_catalog_110.json` 中活动的启用状态与可操作级别。**在线热切换仅限每次请求/投影时动态读取 `GetActiveEventIds()` 的 7 个活动**：`2370` 每日签到、`313` 累积在线、`2208` 每周签到、`368` 成长支援、`851` 利剑成长、`518` 成长路线图、`2666` 抵御毁灭之幽暗。切换成功后服务端对应动态门禁立即生效（停用后相关 C680/C681 或活动命令被拒绝），覆盖状态写入 `Server/runtime/gm-web/activity-overrides.json`（不改 Git 跟踪的默认配置），Host 启动时重新应用，重启后保持。
+- 其余活动只读：`2599`、`2699`、`2687`、`2701`、`521`、`4163` 等由启动期商品目录、静态命令 handler 或独立启动逻辑承载，页面标记“需改配置并重启”；`2156`、`2554`、`266`、`2284`、`2535`、`2636`、`10014` 等由独立白名单/静态活动集合或常驻投影控制，无独立运行时门禁，页面只读展示并提示随启动配置生效。10 个默认停用的未实现历史活动不允许在线开启。活动切换不会主动向已在线客户端重推 N108 投影，已在线角色需重新进入城镇、切换角色或重登后刷新活动界面；服务端门禁本身立即生效。
+- 活动管理 op 为 `activities`（只读列表）与 `activity`（切换，需 `OperatorAllAccounts` 与请求编号），已加入本机命名管道、云服隧道 `GmGatewayBridge` 白名单与 GM Web 审计。测试覆盖见 `GmWebAdminTests.ActivityManagement`。
 
-本地脚本回归运行 `node Tool/Test-Gm110.cjs` 及 `node Tool/Test-GmWebUi.cjs`。
+本地脚本回归运行 `node Tool/Test-Gm110.cjs`、`node Tool/Test-GmWebUi.cjs`、`node --test Tool/Tests/GmWebWeiyangUi.test.cjs`；C# 回归按需运行 `Serve100.Tests --group LocalGmGameTests --case "GM"` 与活动管理用例。
 
 ## S9A1 网页 GM 适配
 

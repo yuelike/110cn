@@ -73,6 +73,8 @@ public sealed class GmGatewayBridge
                     "online" or "notice" or "kick" => true,
                     "inspect" => Allowed(admin.Account),
                     "maintenance" => Allowed(admin.Maintenance?.Account),
+                    "activities" => backend.Policy.OperatorAllAccounts,
+                    "activity" => backend.Policy.OperatorAllAccounts && admin.Enabled is not null,
                     _ => false
                 },
                 LocalGmMailGrantCommand mail => Allowed(mail.Account),

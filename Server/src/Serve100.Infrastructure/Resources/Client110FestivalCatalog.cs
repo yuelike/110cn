@@ -43,7 +43,8 @@ public sealed class Client110FestivalCatalog
 
     private readonly ImmutableDictionary<uint, Client110SpringPackageEntry> _packagesById;
     private readonly ImmutableHashSet<byte> _collectBoxSet;
-    private readonly ImmutableArray<ushort> _activeEventIds;
+    private readonly object _runtimeGate = new();
+    private ImmutableArray<ushort> _activeEventIds;
 
     public static Client110FestivalCatalog Empty { get; } = new(
         SupportedSchemaVersion,
@@ -118,7 +119,53 @@ public sealed class Client110FestivalCatalog
         _activeEventIds = activeIds.ToImmutable();
     }
 
-    public ImmutableArray<ushort> GetActiveEventIds() => _activeEventIds;
+    public ImmutableArray<ushort> GetActiveEventIds()
+    {
+        lock (_runtimeGate) return _activeEventIds;
+    }
+
+    /// <summary>当前运行时是否启用该活动（非热切换活动仅反映启动配置）。</summary>
+    public bool IsRuntimeEnabled(ushort eventId)
+    {
+        if (EnabledEvents.IsDefaultOrEmpty || !EnabledEvents.Any(ev => ev.Enabled && ev.EventId == eventId))
+            return false;
+        if (eventId == Client110DaphneStore.EventId) return DaphneEnabled;
+        if (eventId == Client110SeriaStore.EventId) return !SeriaProducts.IsDefaultOrEmpty;
+        lock (_runtimeGate) return _activeEventIds.Contains(eventId);
+    }
+
+    /// <summary>
+    /// 在线切换已在配置中启用的普通活动。达芙妮/赛丽亚特殊商店依赖启动时准备的商品目录，
+    /// 不允许通过此入口热切换；是否允许某个活动热切换由 Host 层白名单进一步限定。
+    /// </summary>
+    public bool TrySetRuntimeEnabled(ushort eventId, bool enabled, [NotNullWhen(false)] out string? error)
+    {
+        if (EnabledEvents.IsDefaultOrEmpty || !EnabledEvents.Any(ev => ev.EventId == eventId && ev.Enabled))
+        {
+            error = "该活动未在活动配置中启用，不能在线开启";
+            return false;
+        }
+        if (eventId is Client110DaphneStore.EventId or Client110SeriaStore.EventId)
+        {
+            error = "该特殊商店依赖启动时准备的商品目录，请修改配置后重启生效";
+            return false;
+        }
+        lock (_runtimeGate)
+        {
+            var active = ImmutableArray.CreateBuilder<ushort>();
+            foreach (var ev in EnabledEvents)
+            {
+                if (!ev.Enabled || ev.EventId is Client110DaphneStore.EventId or Client110SeriaStore.EventId)
+                    continue;
+                bool on = ev.EventId == eventId ? enabled : _activeEventIds.Contains(ev.EventId);
+                if (on) active.Add(ev.EventId);
+            }
+            _activeEventIds = active.ToImmutable();
+        }
+        error = null;
+        return true;
+    }
+
     public ImmutableArray<Client110SeriaProduct> SeriaProducts { get; }
     public bool DaphneEnabled => EnabledEvents.Any(ev => ev.Enabled && ev.EventId == Client110DaphneStore.EventId);
 

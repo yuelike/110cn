@@ -72,6 +72,73 @@
         </div>
         <p class="empty" v-if="!records.length">本机还没有操作记录</p>
       </section>
+      <template v-else-if="page==='online'">
+        <section>
+          <h3>在线玩家 <small>{{onlineKnown?online.length+' 人':'在线状态未知'}}</small><button @click="refreshOnline" :disabled="busy||refreshing">刷新在线</button></h3>
+          <p>数据来自当前游戏服务端在线连接表；每 5 秒自动刷新。踢下线会断开该角色的在线连接，不会删除存档。</p>
+          <div class="scroll">
+            <div class="record" v-for="p of online" :key="p.characterId">
+              <div class="line wrap"><b>{{p.name}} #{{p.characterId}}</b><span>Lv.{{p.level}} · {{job(p.job)}}</span><span class="pill green"><i class="live"></i>{{p.scene}}</span></div>
+              <small>账号 {{p.account}}　频道 {{p.channelId}}（{{p.channelKind}}）　城镇 {{p.town||'—'}} / 区域 {{p.area||'—'}}</small>
+              <div class="line end">
+                <button @click="useNoticeTarget(p)" :disabled="!ready||busy||refreshing">发送公告</button>
+                <button @click="select(p.characterId)" :disabled="busy||refreshing">选中角色</button>
+                <button @click="kickPlayer(p)" :disabled="!ready||busy||refreshing">踢下线</button>
+              </div>
+            </div>
+            <p class="empty" v-if="!online.length">{{onlineKnown?'当前没有在线玩家':'等待在线服务就绪'}}</p>
+          </div>
+        </section>
+        <section class="narrow">
+          <h3>在线公告</h3>
+          <p>向所有在线玩家或指定角色发送屏幕公告（最多 512 字节，GBK 编码）。</p>
+          <label>接收对象<select v-model.number="noticeTarget" :disabled="!ready||busy||refreshing"><option :value="0">全服在线玩家</option><option v-for="p of online" :key="p.characterId" :value="p.characterId">{{p.name}} #{{p.characterId}}（{{p.account}}）</option></select></label>
+          <label>公告内容<textarea v-model="noticeText" rows="3" maxlength="256" placeholder="输入要显示的公告文字"></textarea></label>
+          <p class="warning">公告会立即发送且不可撤回；请核对对象和文字。</p>
+          <button class="primary full" @click="sendNotice" :disabled="!ready||busy||refreshing||!noticeText.trim()">发送公告</button>
+        </section>
+      </template>
+      <template v-else-if="page==='activities'">
+        <section>
+          <h3>活动管理 <small>{{activities.length}} 项 · 可在线切换 {{hotActivities.length}} 项</small><button @click="loadActivities" :disabled="activitiesLoading||busy||refreshing">{{activitiesLoading?'读取中…':'刷新活动'}}</button></h3>
+          <p>活动来自服务端 <code>festival_catalog_110.json</code>。只有每次请求都动态读取活动开关的活动才允许在线切换；切换立即写入服务端并记入审计，同时保存到本机运行目录的覆盖文件，重启后保持。特殊商店与启动期目录活动需修改配置后重启生效。</p>
+          <div class="segments"><button :class="{active:activityFilter==='all'}" @click="activityFilter='all'">全部 {{activities.length}}</button><button :class="{active:activityFilter==='hot'}" @click="activityFilter='hot'">可在线开关 {{hotActivities.length}}</button><button :class="{active:activityFilter==='enabled'}" @click="activityFilter='enabled'">当前启用 {{activities.filter(a=>a.enabled).length}}</button></div>
+          <div class="scroll">
+            <div class="record" v-for="a of shownActivities" :key="a.eventId">
+              <div class="line wrap"><b>#{{a.eventId}} {{a.name}}</b><span class="pill" :class="{green:a.enabled,red:!a.enabled}">{{a.enabled?'已启用':'已停用'}}</span></div>
+              <small>{{a.code}}　·　{{a.modeLabel}}</small>
+              <p>{{a.note}}</p>
+              <div class="line end" v-if="a.mode==='Hot'">
+                <button :class="{primary:a.enabled}" @click="toggleActivity(a)" :disabled="!ready||busy||refreshing||activityBusy">{{a.enabled?'停用活动':'启用活动'}}</button>
+              </div>
+            </div>
+            <p class="empty" v-if="!activities.length">{{activitiesLoading?'正在读取活动状态…':'暂无活动数据，请点击刷新活动'}}</p>
+          </div>
+        </section>
+      </template>
+      <template v-else-if="page==='audit'">
+        <section>
+          <h3>服务端审计 <small>共 {{fmt(audit.total)}} 条 · 第 {{Math.floor(auditOffset/auditLimit)+1}} / {{Math.max(1,Math.ceil(audit.total/auditLimit))}} 页</small></h3>
+          <p>记录所有通过本管理台提交的发放、充值、维护、公告、踢下线、活动切换与主线定位。审计日志保存在服务端 <code>runtime/gm-web/audit.jsonl</code>。</p>
+          <div class="line wrap">
+            <input v-model="auditFilters.account" placeholder="账号" @keyup.enter="loadAudit(0)">
+            <input v-model="auditFilters.action" placeholder="操作类型（如 ItemMail）" @keyup.enter="loadAudit(0)">
+            <input v-model="auditFilters.q" placeholder="关键字：摘要/角色/编号" @keyup.enter="loadAudit(0)">
+            <button @click="loadAudit(0)" :disabled="auditLoading||busy">查询</button>
+            <a class="pill" :href="auditCsvUrl" download>导出 CSV</a>
+          </div>
+          <div class="scroll">
+            <div class="record" v-for="e of audit.entries" :key="e.timeUtc+e.operationId+e.summary">
+              <div class="line wrap"><b>{{auditLabels[e.action]||e.action}}</b><span class="pill" :class="{green:['Granted','Replay','Sent','Updated','Ok','Disconnected','Unchanged'].includes(e.status),red:['Rejected','Forbidden','Failed','NotConnected','Offline','Unconfirmed'].includes(e.status)}">{{e.status}}</span><small>{{time(e.timeUtc)}}</small></div>
+              <p>{{e.summary}}</p>
+              <small>{{e.account||'—'}}　{{e.characterName||''}} {{e.characterId?'#'+e.characterId:''}}　{{e.operationId}}</small>
+              <small v-if="e.detail">　{{e.detail}}</small>
+            </div>
+            <p class="empty" v-if="!audit.entries.length">{{auditLoading?'正在读取审计记录…':'没有匹配的审计记录'}}</p>
+          </div>
+          <div class="line"><button :disabled="auditLoading||auditOffset<=0" @click="loadAudit(auditOffset-auditLimit)">上一页</button><small>{{auditOffset+1}}–{{Math.min(auditOffset+auditLimit,audit.total)}} / {{fmt(audit.total)}}</small><button :disabled="auditLoading||auditOffset+auditLimit>=audit.total" @click="loadAudit(auditOffset+auditLimit)">下一页</button></div>
+        </section>
+      </template>
       <template v-else-if="target">
         <template v-if="page==='home'">
           <div class="metrics">
@@ -213,6 +280,39 @@
           </div>
           <p class="empty" v-if="!chapters.length">当前没有可用章节</p>
           <button class="primary full" @click="preview" :disabled="!quest||busy||!ready||refreshing">预览主线变更</button>
+        </section>
+        <section v-else-if="page==='ops'" class="narrow">
+          <h3>角色维护 <small>服务端校验 · 提交后回读</small></h3>
+          <p>以下维护操作直接修改角色存档并记入服务端审计；请先核对目标角色和当前数值。</p>
+          <div class="segments">
+            <button v-for="[k,name] of [['RestoreFatigue','恢复疲劳'],['SetContract','账号契约'],['DeleteMails','清理邮件'],['WalletDelta','货币增减']]" :key="k" @click="opsKind=k" :class="{active:opsKind===k}">{{name}}</button>
+          </div>
+          <template v-if="opsKind==='RestoreFatigue'">
+            <p>当前疲劳：{{fmt(ins?.fatigue)}} / {{fmt(ins?.fatigueLimit)}}。恢复后疲劳值将设为当前上限。</p>
+            <p class="warning">恢复疲劳不消耗任何道具或货币；角色在线时服务端会尝试推送刷新。</p>
+          </template>
+          <template v-else-if="opsKind==='SetContract'">
+            <label>契约类型<select v-model.number="contractType"><option v-for="(name,type) of contractTypes" :key="type" :value="Number(type)">{{name}}（{{type}}）</option></select></label>
+            <label>持续天数（0–3650，0 表示清空该契约）<input type="number" min="0" max="3650" v-model.number="contractDays"></label>
+            <p class="warning">契约到期时间将从提交时刻起重新计算；会覆盖该类型的当前到期时间。</p>
+          </template>
+          <template v-else-if="opsKind==='DeleteMails'">
+            <label>邮件编号（逗号或空格分隔，1–100 个）<textarea v-model="mailIds" rows="2" placeholder="例如 10001,10002"></textarea></label>
+            <label class="line"><input type="checkbox" v-model="forceDelete">强制删除（连同未领取的金币和未过期附件一并丢弃）</label>
+            <p v-if="ins?.mails?.length">当前可见邮件：<span v-for="m of ins.mails" :key="m.mailId" class="pill" style="margin:2px">#{{m.mailId}} {{m.title||'无标题'}}{{m.safeDeletable?'':' · 有未领内容'}}</span></p>
+            <p class="warning">不勾选强制删除时，仍有未领取金币或未过期附件的邮件会被服务端拒绝。</p>
+          </template>
+          <template v-else-if="opsKind==='WalletDelta'">
+            <p>在当前值上增减：点券 {{fmt(ins?.cera)}}，背包金币 {{fmt(ins?.gold)}}，复活币 {{fmt(ins?.coin)}}。正数为增加，负数为扣减。</p>
+            <div class="fields">
+              <label>点券增减<input type="number" v-model.number="wallet.ceraDelta" placeholder="0"></label>
+              <label>金币增减<input type="number" v-model.number="wallet.goldDelta" placeholder="0"></label>
+              <label>复活币增减<input type="number" min="-1000000" max="1000000" v-model.number="wallet.coinDelta" placeholder="0"></label>
+            </div>
+            <p class="warning">货币增减直接写入角色资产并记入审计；请仔细核对正负号和金额。</p>
+          </template>
+          <label>变更原因（写入服务端审计，可留空）<input v-model="reason" maxlength="120" placeholder="例如：活动补偿"></label>
+          <button class="primary full" :disabled="!ready||busy||refreshing||loading" @click="preview">预览维护操作</button>
         </section>
       </template>
       <section v-else class="empty">{{refreshing?'正在同步管理服务…':'请从左侧选择角色'}}</section>

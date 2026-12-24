@@ -26,6 +26,7 @@ public sealed record GmWebMaintenanceRequest(
 
 public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
+public sealed record GmWebActivityRequest(int EventId, bool? Enabled, Guid RequestId);
 
 public static partial class GmWebCommand
 {
@@ -251,6 +252,53 @@ public static partial class GmWebCommand
             return reply.Status == "Disconnected"
                 ? Results.Json(new { success = true, status = reply.Status, message = reply.Reason })
                 : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? reply.Status }, statusCode: 409);
+        });
+
+        app.MapGet("/api/s9a1/activities", async (HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110)
+                return Results.Json(new { error = "当前不是 110 级服务端模式，不支持活动管理" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("activities"), timeout.Token);
+            if (reply.Status == "Ok")
+                return Results.Json(new { success = true, status = reply.Status, activities = reply.Activities ?? [] });
+            int code = reply.Status == "Forbidden" ? 403 : reply.Status == "Rejected" ? 400 : 409;
+            return Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "活动状态读取失败" }, statusCode: code);
+        });
+
+        app.MapPost("/api/s9a1/activity", async (GmWebActivityRequest request, HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110)
+                return Results.Json(new { error = "当前不是 110 级服务端模式，不支持活动管理" }, statusCode: 400);
+            if (request is null || request.EventId is < 1 or > ushort.MaxValue || request.Enabled is null || request.RequestId == Guid.Empty)
+                return Results.Json(new { error = "活动编号、启用状态或请求编号无效", status = "Rejected" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("activity")
+            {
+                EventId = request.EventId,
+                Enabled = request.Enabled,
+                RequestId = request.RequestId
+            }, timeout.Token);
+            bool ok = reply.Status is "Updated" or "Unchanged";
+            audit.Append(new(DateTimeOffset.UtcNow, "Activity", reply.Status, "GLOBAL", 0, "活动管理",
+                request.RequestId.ToString("D"),
+                ok && reply.Activity is { } a
+                    ? reply.Status == "Unchanged"
+                        ? $"活动 #{a.EventId} {a.Name} 已处于{(a.Enabled ? "启用" : "停用")}状态（未变化）"
+                        : $"活动 #{a.EventId} {a.Name}：{(a.Enabled ? "已启用" : "已停用")}（{a.ModeLabel}）"
+                    : (reply.Reason ?? reply.Status)));
+            if (ok)
+                return Results.Json(new { success = true, status = reply.Status, changed = reply.Status == "Updated", activity = reply.Activity });
+            int code = reply.Status == "Forbidden" ? 403 : reply.Status == "Rejected" ? 400 : 409;
+            return Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "活动状态更新失败" }, statusCode: code);
         });
 
         app.MapGet("/api/s9a1/audit", (HttpRequest request) =>

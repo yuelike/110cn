@@ -8,7 +8,7 @@ const GM110 = (() => {
     '黑暗武士','缔造者','女鬼剑士','守护者','魔枪士','女圣职者','枪剑士','弓箭手'];
   const amp = ['无','体力','精神','力量','智力'];
   const job = id => jobs[id] || '职业 ' + id;
-  const title = {grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色属性编辑'};
+  const title = {grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护'};
   const labels = {new:'待发送',unknown:'待核对',queued:'排队中',confirmed:'已确认',rejected:'已拒绝'};
   const storageKey = 'gm110:operator:v1';
   function requireThat(value, message) { if (!value) throw Error(message); }
@@ -28,6 +28,14 @@ const GM110 = (() => {
   function source(s, kind) {
     return kind==='credit'||kind==='maintenance' ? s.creditSourceIdentity : s.sourceIdentity;
   }
+  const contractTypes = {22:'霸王之契约',27:'达人之契约',56:'黑钻会员',84:'成长之契约',97:'晶之契约'};
+  const mailIdList = value => {
+    const parts = String(value??'').split(/[\s,，]+/).filter(Boolean);
+    requireThat(parts.length>=1 && parts.length<=100,'请填写 1–100 封邮件编号');
+    const ids = parts.map(p=>{requireThat(/^[1-9]\d{0,17}$/.test(p),'邮件编号无效：'+p);return p;});
+    requireThat(new Set(ids).size===ids.length,'邮件编号不能重复');
+    return ids;
+  };
   function request(state, ch, kind, data, note, uuid=()=>crypto.randomUUID()) {
     requireThat(canOperate(state) && Object.hasOwn(title,kind),'管理后台尚未就绪或版本不符');
     requireThat(ch?.name && ch.account && ch.characterId,'请先选择目标角色');
@@ -38,9 +46,29 @@ const GM110 = (() => {
       body.requestId='3157'+body.characterId.toString(16).padStart(4,'0')+body.requestId.slice(8);
     }
     if(kind==='quest-chapter') requireThat(body.chapterKey,'请选择目标章节');
-    if(kind==='maintenance' && body.kind==='SetSkillPoints') {
-      int(body.sp,0,65535,'SP');
-      int(body.tp,0,65535,'TP');
+    if(kind==='maintenance') {
+      if(body.kind==='SetSkillPoints') {
+        int(body.sp,0,65535,'SP');
+        int(body.tp,0,65535,'TP');
+      } else if(body.kind==='RestoreFatigue') {
+        // 恢复疲劳无需额外参数
+      } else if(body.kind==='SetContract') {
+        requireThat(Object.hasOwn(contractTypes,body.contractType),'请选择有效的账号契约');
+        int(body.contractDays,0,3650,'契约天数');
+      } else if(body.kind==='DeleteMails') {
+        requireThat(Array.isArray(body.mailIds)&&body.mailIds.every(id=>typeof id==='string'),'邮件编号无效');
+        const ids=mailIdList(body.mailIds.join(','));
+        requireThat(ids.length===body.mailIds.length,'邮件编号无效');
+        requireThat(typeof body.forceDelete==='boolean','强制删除标记无效');
+      } else if(body.kind==='WalletDelta') {
+        body.ceraDelta=body.ceraDelta??0;body.goldDelta=body.goldDelta??0;body.coinDelta=body.coinDelta??0;
+        int(body.ceraDelta,-2147483647,2147483647,'点券增减');
+        int(body.goldDelta,-2147483647,2147483647,'金币增减');
+        int(body.coinDelta,-1000000,1000000,'复活币增减');
+        requireThat(body.ceraDelta!==0||body.goldDelta!==0||body.coinDelta!==0,'请至少填写一项非零增减');
+      } else if(body.kind!=='EditItem') {
+        throw Error('不支持的维护操作');
+      }
     }
     if(kind==='grant') {
       // 服务端仅在字段缺省时使用默认值。生成预览时处理，重试沿用已保存的原请求。
@@ -135,7 +163,7 @@ const GM110 = (() => {
   labels.archived='人工归档';
   const pending = row=>!['confirmed','rejected','archived'].includes(row.status);
   function verifyTarget(row,state,ch) {
-    requireThat(Object.hasOwn(title,row.kind) && (row.kind!=='maintenance'||['EditItem','SetSkillPoints'].includes(row.body.kind)),'不支持的请求');
+    requireThat(Object.hasOwn(title,row.kind) && (row.kind!=='maintenance'||['EditItem','SetSkillPoints','RestoreFatigue','SetContract','DeleteMails','WalletDelta'].includes(row.body.kind)),'不支持的请求');
     requireThat(canOperate(state) && row.db===state.databaseId && row.body.sourceIdentity===source(state,row.kind),
       '服务器或资源已变化，请回原环境核对');
     requireThat(ch && row.body.characterId===ch.characterId && row.account===ch.account && row.name===ch.name,
@@ -161,6 +189,6 @@ const GM110 = (() => {
     }
     return entries;
   }
-  return {tags,slots,job,amp,title,labels,int,parse,canOperate,request,craftText,itemGrant,splitGrant,splitGrantMails,loadout,classify,verifyTarget,journal,pending,storageKey};
+  return {tags,slots,job,amp,title,labels,int,parse,canOperate,request,craftText,itemGrant,splitGrant,splitGrantMails,loadout,classify,verifyTarget,journal,pending,storageKey,contractTypes,mailIdList};
 })();
 if(typeof module!=='undefined') module.exports=GM110;

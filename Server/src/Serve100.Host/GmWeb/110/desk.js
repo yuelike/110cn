@@ -1,6 +1,6 @@
 'use strict';
 const {createApp,ref,computed,onMounted,onUnmounted} = Vue;
-const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,splitGrantMails,loadout,classify,journal,pending} = GM110;
+const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,splitGrantMails,loadout,classify,journal,pending,contractTypes,mailIdList} = GM110;
 const pages = [
   ['home','角色总览','M3 20v-2a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v2M15 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8h4m-2-2v4'],
   ['give','物品发放','M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8c-1-8-10-6-6-2 1 1 3 2 6 2 1-8 10-6 6-2-1 1-3 2-6 2'],
@@ -9,6 +9,10 @@ const pages = [
   ['kit','一键毕业','M12 2l8 3v7c0 4-4 8-8 10-4-2-8-6-8-10V5zM8 11l3 3 5-6'],
   ['items','物品编辑','M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 21l1-3 5-5 2 2-5 5z'],
   ['quest','任务管理','M5 4h14v17H5zM9 2h6v4H9zM8 11l2 2 5-5M8 17h8'],
+  ['ops','角色维护','M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2M19 8v4M17 10h4'],
+  ['online','在线与公告','M4 5h16v12H4zM8 21h8M12 17v4M7 10h4M7 13h7'],
+  ['activities','活动管理','M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 15h3M13 15h3'],
+  ['audit','服务端审计','M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5'],
   ['history','操作记录','M3 12a9 9 0 1 1 2 6M3 5v7h6M12 7v6l4 2']
 ];
 const colors=['普通','高级','稀有','神器','史诗','勇者','传说','神话'];
@@ -50,6 +54,11 @@ createApp({
     const plan=ref({}),resolved=ref([]),planName=ref(''),defaults=ref([]),preset=ref(''),kitStats=ref(defaultCraft());
     const container=ref('背包'),filter=ref(''),picked=ref(null),change=ref({}),reason=ref('');
     const points=ref({sp:0,tp:0});
+    const noticeTarget=ref(0),noticeText=ref('');
+    const activities=ref([]),activitiesLoading=ref(false),activityFilter=ref('all'),activityBusy=ref(false);
+    const opsKind=ref('RestoreFatigue'),contractType=ref(22),contractDays=ref(30),mailIds=ref(''),forceDelete=ref(false),wallet=ref({ceraDelta:0,goldDelta:0,coinDelta:0});
+    const audit=ref({total:0,entries:[]}),auditOffset=ref(0),auditLimit=50,auditLoading=ref(false),auditFilters=ref({account:'',action:'',q:''});
+    const auditLabels={grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护',ItemMail:'物品邮件',GoldMail:'金币邮件',WeiyangMail:'未央定制玉',EditItem:'物品编辑',SetSkillPoints:'SP/TP',RestoreFatigue:'恢复疲劳',SetContract:'账号契约',DeleteMails:'清理邮件',WalletDelta:'货币增减',Notice:'在线公告',Kick:'踢下线',Activity:'活动管理',Credit:'点券充值'};
     let serial=0,findSerial=0,inspectSerial=0,planSerial=0,onlineTimer=null,onlinePolling=false;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
@@ -73,6 +82,9 @@ createApp({
       if(id==='give'&&!results.value.length)lookup(0);
       if(id==='kit'&&!plan.value.weapon)newPlan();
       if(id==='history')historyRead();
+      if(id==='online')refreshOnline();
+      if(id==='activities')loadActivities();
+      if(id==='audit')loadAudit(0);
       if(['items','home','points'].includes(id))inspect();
     }
     function select(id){
@@ -119,6 +131,7 @@ createApp({
         else {selected.value=null; select(roles.value[0]?.characterId??null)}
         lastSync.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
         if(page.value==='give')lookup(0);
+        if(page.value==='online'&&(!onlineKnown.value||!online.value.some(p=>p.characterId===noticeTarget.value)))noticeTarget.value=0;
       }catch(e){
         status.value={};roles.value=[];online.value=[];ins.value=null;records.value=[];selected.value=null;
         fail('连接失败 · '+notice(e));
@@ -132,12 +145,97 @@ createApp({
         if(!ready.value||typeof data?.online!=='boolean')return;
         onlineKnown.value=data.online;
         online.value=Array.isArray(data.players)?data.players:[];
+        if(noticeTarget.value!==0&&!online.value.some(p=>p.characterId===noticeTarget.value))noticeTarget.value=0;
         lastSync.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
       }catch(e){
         // 保留上次在线状态；完整刷新会提示连接错误
       }finally{onlinePolling=false}
     }
     function onVisibilityChange(){if(document.visibilityState==='visible')pollOnline()}
+    async function refreshOnline(){
+      if(busy.value||refreshing.value)return;
+      try{
+        const data=await api('online');
+        if(typeof data?.online!=='boolean')throw Error('在线接口响应异常');
+        onlineKnown.value=data.online;
+        online.value=Array.isArray(data.players)?data.players:[];
+        if(noticeTarget.value!==0&&!online.value.some(p=>p.characterId===noticeTarget.value))noticeTarget.value=0;
+        lastSync.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+        tell('在线列表已刷新');
+      }catch(e){fail(e)}
+    }
+    function useNoticeTarget(p){
+      noticeTarget.value=p.characterId;noticeText.value='';error.value='';info.value='';
+      tell('已选择接收对象，请在下方输入公告内容');
+    }
+    async function sendNotice(){
+      if(busy.value||refreshing.value||!ready.value)return;
+      const text=noticeText.value.trim();
+      if(!text){fail(Error('请输入公告内容'));return}
+      if(noticeTarget.value!==0&&!online.value.some(p=>p.characterId===noticeTarget.value)){fail(Error('公告目标已不在线，请刷新在线列表后重新选择'));return}
+      const targetLabel=noticeTarget.value===0?'全服所有在线玩家':online.value.find(p=>p.characterId===noticeTarget.value).name;
+      if(!window.confirm(`确认向 ${targetLabel} 发送公告？\n\n${text}`))return;
+      busy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('notice',{text,characterId:noticeTarget.value});
+        tell(`公告已发送：成功 ${data.sentCount??0} 人`+(data.failedCount?`，失败 ${data.failedCount} 人`:''));
+        noticeText.value='';
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{busy.value=false}
+    }
+    async function kickPlayer(p){
+      if(busy.value||refreshing.value||!ready.value)return;
+      if(!window.confirm(`确认将 ${p.name} (#${p.characterId} / ${p.account}) 踢下线？\n仅断开当前在线连接，不会删除角色数据。`))return;
+      busy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('kick',{characterId:p.characterId,account:p.account});
+        tell(data.message||'已断开在线连接');
+        if(page.value==='audit')loadAudit(0);
+        const onlineData=await api('online');
+        if(typeof onlineData?.online==='boolean'){onlineKnown.value=onlineData.online;online.value=Array.isArray(onlineData.players)?onlineData.players:[]}
+      }catch(e){fail(e)}
+      finally{busy.value=false}
+    }
+    const hotActivities=computed(()=>activities.value.filter(a=>a.mode==='Hot'));
+    const shownActivities=computed(()=>activities.value.filter(a=>activityFilter.value==='all'||(activityFilter.value==='hot'?a.mode==='Hot':a.enabled)));
+    async function loadActivities(){
+      if(activitiesLoading.value||!ready.value)return;
+      activitiesLoading.value=true;
+      try{
+        const data=await api('activities');
+        activities.value=Array.isArray(data.activities)?data.activities:[];
+      }catch(e){activities.value=[];fail(e)}
+      finally{activitiesLoading.value=false}
+    }
+    async function toggleActivity(a){
+      if(activityBusy.value||busy.value||refreshing.value||!ready.value)return;
+      const next=!a.enabled;
+      if(!window.confirm(`确认${next?'启用':'停用'}活动 #${a.eventId} ${a.name}？
+
+${a.note}`))return;
+      activityBusy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('activity',{eventId:a.eventId,enabled:next,requestId:crypto.randomUUID()});
+        const now=data.activity?.enabled;
+        tell(data.changed===false?`活动 #${a.eventId} ${a.name} 状态未变化`:`活动 #${a.eventId} ${a.name} 已${now?'启用':'停用'}`+(now?'：服务端已在线启用，已在线角色请重新进入城镇、切换角色或重登刷新界面。':'：服务端已在线停用，后续活动请求将被拒绝；已在线角色请重新进入城镇或重登刷新界面。'));
+        activities.value=Array.isArray(data.activities)?data.activities:activities.value.map(x=>x.eventId===a.eventId?{...x,enabled:now}:x);
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{activityBusy.value=false}
+    }
+    async function loadAudit(start=0){
+      if(auditLoading.value||!ready.value)return;
+      auditLoading.value=true;
+      try{
+        const query=new URLSearchParams({account:auditFilters.value.account.trim(),action:auditFilters.value.action.trim(),q:auditFilters.value.q.trim(),offset:Math.max(0,start),limit:auditLimit});
+        const data=await api('audit?'+query);
+        audit.value={total:data.total||0,entries:Array.isArray(data.entries)?data.entries:[]};
+        auditOffset.value=Math.max(0,start);
+      }catch(e){audit.value={total:0,entries:[]};fail(e)}
+      finally{auditLoading.value=false}
+    }
+    const auditCsvUrl=computed(()=>'/api/s9a1/audit/csv?'+new URLSearchParams({account:auditFilters.value.account.trim(),action:auditFilters.value.action.trim(),q:auditFilters.value.q.trim()}).toString());
     async function lookup(start=0){
       const n=++findSerial;
       looking.value=true;error.value='';offset.value=start;
@@ -264,6 +362,23 @@ createApp({
               'SP '+ins.value.sp+' → '+sp+'，TP '+ins.value.tp+' → '+tp));break;
           }
           case 'quest':rows.push(request(s,ch,'quest-chapter',{chapterKey:chapter.value},quest.value?.label+' · '+quest.value?.summary));break;
+          case 'ops':{
+            if(!ins.value||ins.value.characterId!==ch.characterId)throw Error('请先等待角色数据读取完成');
+            const why=reason.value.trim();
+            if(opsKind.value==='RestoreFatigue'){
+              rows.push(request(s,ch,'maintenance',{kind:'RestoreFatigue',reason:why},'恢复疲劳 '+fmt(ins.value.fatigue)+' → '+fmt(ins.value.fatigueLimit)+(why?' · '+why:'')));
+            }else if(opsKind.value==='SetContract'){
+              const days=int(contractDays.value,0,3650,'契约天数'),type=int(contractType.value,1,255,'契约类型');
+              rows.push(request(s,ch,'maintenance',{kind:'SetContract',contractType:type,contractDays:days,reason:why},contractTypes[type]+' · '+(days?days+' 天':'清空')+(why?' · '+why:'')));
+            }else if(opsKind.value==='DeleteMails'){
+              const ids=mailIdList(mailIds.value);
+              rows.push(request(s,ch,'maintenance',{kind:'DeleteMails',mailIds:ids,forceDelete:!!forceDelete.value,reason:why},'清理 '+ids.length+' 封邮件'+(forceDelete.value?'（强制删除，未领附件将丢弃）':'（仅安全删除）')+(why?' · '+why:'')));
+            }else if(opsKind.value==='WalletDelta'){
+              const ceraDelta=wallet.value.ceraDelta||0,goldDelta=wallet.value.goldDelta||0,coinDelta=wallet.value.coinDelta||0;
+              rows.push(request(s,ch,'maintenance',{kind:'WalletDelta',ceraDelta,goldDelta,coinDelta,reason:why},`点券 ${ceraDelta>=0?'+':''}${fmt(ceraDelta)}，金币 ${goldDelta>=0?'+':''}${fmt(goldDelta)}，复活币 ${coinDelta>=0?'+':''}${fmt(coinDelta)}`+(why?' · '+why:'')));
+            }else throw Error('未知的维护操作');
+            break;
+          }
           default:return;
         }
         confirm.value=false;dialog.value={rows};
@@ -305,6 +420,7 @@ createApp({
           }
           if(page.value==='money')amount.value='';
           if(page.value==='give')item.value=null;
+          if(page.value==='ops'){mailIds.value='';wallet.value={ceraDelta:0,goldDelta:0,coinDelta:0};reason.value=''}
         });
       }catch(e){info.value='';fail(notice(e)+' · 如有待核对请求，请沿用原编号处理')}
       finally{busy.value=false;historyRead();await inspect()}
@@ -334,6 +450,10 @@ createApp({
       search,onlyOnline,visible,selected,select,target,loading,ins,inspect,fmt,time,job,locNames,colors,tags,amp,slots,category,term,tag,rarity,minimum,results,total,
       offset,looking,lookup,chooseType,choose,item,craft,count,sender,mailTitle,giveSplit,useForKit,currency,amount,plan,kitStats,preset,defaults,planName,
       savePlan,loadPlan,newPlan,applyStats,resolveKit,resolveOne,editorTabs,container,switchTab,filter,owned,picked,pick,actions,change,reason,
-      chapters,chapter,quest,records,pendingNum,labels,pending,resume,archive,preview,dialog,confirm,submit,titles:GM110.title,craftText,points};
+      chapters,chapter,quest,records,pendingNum,labels,pending,resume,archive,preview,dialog,confirm,submit,titles:GM110.title,craftText,points,
+      noticeTarget,noticeText,refreshOnline,useNoticeTarget,sendNotice,kickPlayer,
+      activities,activitiesLoading,activityFilter,activityBusy,hotActivities,shownActivities,loadActivities,toggleActivity,
+      opsKind,contractType,contractDays,mailIds,forceDelete,wallet,contractTypes,
+      audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl};
   }
 }).mount('#desk');

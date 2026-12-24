@@ -182,6 +182,8 @@ public static partial class Program
             {
                 var log=host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Serve100.Runtime");
                 log.LogInformation("ServerRunStarting {RunId} {EventsPath} {HostPath}",runtimeLog!.RunId,runtimeLog.EventsPath,typeof(Program).Assembly.Location);
+                if(host.Services.GetService<Client110FestivalCatalog>() is {} festivalCatalogForOverrides)
+                    LocalGmOperatorService.ApplyActivityOverrides(root,festivalCatalogForOverrides,log);
                 log.LogInformation("StartupBootstrap Milliseconds={Milliseconds}",Math.Round(bootstrapClock.Elapsed.TotalMilliseconds,2));
                 var servicesClock=System.Diagnostics.Stopwatch.StartNew();
                 // 先单次打开 PVF 与准备缓存，再并行预热互不依赖的 DI 单例，避免 20+ 个目录在构造期串行排队。

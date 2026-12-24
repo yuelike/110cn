@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -20,6 +22,12 @@ public sealed record LocalGmAdminRequest(string Op)
     public string? Text { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmMaintenanceCommand? Maintenance { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? EventId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Enabled { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? RequestId { get; init; }
 }
 
 public sealed record LocalGmOnlinePlayerInfo(
@@ -137,7 +145,21 @@ public sealed record LocalGmAdminReply(string Status, string? Reason = null)
     public LocalGmCharacterInspection? Inspection { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmMaintenanceAuditResult? MaintenanceResult { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LocalGmActivityInfo[]? Activities { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LocalGmActivityInfo? Activity { get; init; }
 }
+
+public sealed record LocalGmActivityInfo(
+    int EventId,
+    string Code,
+    string Name,
+    bool Configured,
+    bool Enabled,
+    string Mode,
+    string ModeLabel,
+    string Note);
 
 public sealed partial class LocalGmOperatorService
 {
@@ -180,8 +202,160 @@ public sealed partial class LocalGmOperatorService
             "kick" => KickPlayer(request),
             "inspect" => await InspectCharacterAsync(request, token),
             "maintenance" => await ExecuteMaintenanceAsync(request, token),
+            "activities" => GetActivitiesReply(),
+            "activity" => SetActivityEnabled(request),
             _ => new("Rejected", "未知的管理命令：" + request.Op)
         };
+    }
+
+    // 活动管理的在线切换范围：仅纳入每次请求/投影时动态读取活动开关的活动。
+    // 2599/2699/2687/2701/521/4163 等由启动期目录或未加运行时闸门的 handler 承载，
+    // 只允许查看状态，需修改 festival_catalog_110.json 后重启生效。
+    private static readonly HashSet<ushort> HotSwitchableEvents =
+    [
+        2666, 2370, 313, 2208, 368, 851, 518
+    ];
+    private static readonly HashSet<ushort> RestartRequiredEvents =
+    [
+        2599, 2699, 2687, 2701, 521, 4163
+    ];
+    private const string ActivityOverrideFile = "activity-overrides.json";
+
+    private static string ActivityOverridePath(string root)
+        => Path.Combine(Path.GetFullPath(root), "runtime", "gm-web", ActivityOverrideFile);
+
+    private LocalGmActivityInfo[] ReadActivitySnapshot()
+    {
+        if (festivalCatalog is null) return [];
+        return festivalCatalog.EnabledEvents.Select(ev =>
+        {
+            string mode = !ev.Enabled ? "Unimplemented"
+                : RestartRequiredEvents.Contains(ev.EventId) ? "Restart"
+                : HotSwitchableEvents.Contains(ev.EventId) ? "Hot"
+                : "ReadOnly";
+            string modeLabel = mode switch
+            {
+                "Hot" => "可在线开关",
+                "Restart" => "需改配置并重启",
+                "Unimplemented" => "未启用/未实现",
+                _ => "只读（随配置生效）"
+            };
+            string note = mode switch
+            {
+                "Hot" => "在线开关后，服务端动态门禁会立即生效；已在线角色建议重新进入城镇、切换角色或重登以刷新活动界面。",
+                "Restart" => "此活动由启动期商品目录/命令 handler 承载，不支持在线热切换；请修改活动配置后重启服务端。",
+                "Unimplemented" => "此历史活动未在 110CN 活动配置中启用，不能在线开启。",
+                _ => "此活动没有独立的运行时门禁（由其他静态模块或启动期目录承载），在线开关不会可靠生效，仅随启动配置生效。"
+            };
+            return new LocalGmActivityInfo(ev.EventId, ev.Code, ev.Name, ev.Enabled,
+                ev.Enabled && festivalCatalog.IsRuntimeEnabled(ev.EventId), mode, modeLabel, note);
+        }).OrderByDescending(a => a.Mode == "Hot").ThenByDescending(a => a.Enabled).ThenBy(a => a.EventId).ToArray();
+    }
+
+    private LocalGmAdminReply GetActivitiesReply()
+    {
+        if (festivalCatalog is null)
+            return new("Rejected", "当前运行模式未加载 110CN 活动配置");
+        if (!policy.OperatorAllAccounts)
+            return new("Forbidden", "活动管理需要全账号运营权限");
+        var activities = ReadActivitySnapshot();
+        return new("Ok") { Activities = activities };
+    }
+
+    private LocalGmAdminReply SetActivityEnabled(LocalGmAdminRequest request)
+    {
+        if (festivalCatalog is null)
+            return new("Rejected", "当前运行模式未加载 110CN 活动配置");
+        if (!policy.OperatorAllAccounts)
+            return new("Forbidden", "活动管理需要全账号运营权限");
+        if (request.EventId is not { } eventId || request.Enabled is not { } enabled)
+            return new("Rejected", "缺少活动编号或启用状态");
+        if (request.RequestId is null || request.RequestId == Guid.Empty)
+            return new("Rejected", "缺少请求编号");
+        var known = festivalCatalog.EnabledEvents.FirstOrDefault(ev => ev.EventId == eventId);
+        if (known is null) return new("Rejected", "未知的活动编号：" + eventId);
+        if (!HotSwitchableEvents.Contains((ushort)eventId) || !known.Enabled)
+            return new("Rejected", "该活动不支持在线切换，请修改活动配置后重启服务端：" + known.Name);
+        lock (activityGate)
+        {
+            return SetActivityEnabledLocked(eventId, enabled, request.RequestId.Value);
+        }
+    }
+
+    private LocalGmAdminReply SetActivityEnabledLocked(int eventId, bool enabled, Guid requestId)
+    {
+        if (festivalCatalog is null) return new("Rejected", "当前运行模式未加载 110CN 活动配置");
+        var current = ReadActivitySnapshot().FirstOrDefault(a => a.EventId == eventId);
+        if (current is not null && current.Enabled == enabled)
+            return new("Unchanged") { Activity = current };
+        // 先持久化在线覆盖，成功后再切换内存；不改写 Git 跟踪的默认活动配置。
+        var overrides = ReadActivityOverrides();
+        overrides[eventId] = new ActivityOverride(enabled, DateTimeOffset.UtcNow);
+        try
+        {
+            SaveActivityOverrides(overrides);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning("OperatorActivityOverrideSaveFailed {Error}", error.Message);
+            return new("Rejected", "无法保存活动状态覆盖文件：" + error.Message);
+        }
+        if (!festivalCatalog.TrySetRuntimeEnabled((ushort)eventId, enabled, out string? switchError))
+            return new("Rejected", switchError ?? "活动状态切换失败");
+        var info = ReadActivitySnapshot().FirstOrDefault(a => a.EventId == eventId);
+        log.LogInformation("OperatorActivitySet EventId={EventId} Enabled={Enabled} RequestId={RequestId}", eventId, enabled, requestId);
+        return new("Updated") { Activity = info };
+    }
+
+    private sealed record ActivityOverride(bool Enabled, DateTimeOffset UpdatedUtc);
+    private static readonly JsonSerializerOptions ActivityJsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private readonly object activityGate = new();
+
+    private Dictionary<int, ActivityOverride> ReadActivityOverrides()
+    {
+        try
+        {
+            string path = ActivityOverridePath(root);
+            if (!File.Exists(path)) return [];
+            var parsed = JsonSerializer.Deserialize<Dictionary<int, ActivityOverride>>(File.ReadAllText(path, Encoding.UTF8), ActivityJsonOptions);
+            return parsed ?? [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            log.LogWarning("OperatorActivityOverrideReadFailed {Error}", error.Message);
+            return [];
+        }
+    }
+
+    private void SaveActivityOverrides(Dictionary<int, ActivityOverride> overrides)
+    {
+        string path = ActivityOverridePath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(temp, JsonSerializer.Serialize(overrides), new UTF8Encoding(false));
+        File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>启动阶段应用 runtime/gm-web/activity-overrides.json 中针对可热切换活动的覆盖。</summary>
+    public static void ApplyActivityOverrides(string root, Client110FestivalCatalog catalog, ILogger? logger = null)
+    {
+        try
+        {
+            string path = ActivityOverridePath(root);
+            if (!File.Exists(path)) return;
+            var overrides = JsonSerializer.Deserialize<Dictionary<int, ActivityOverride>>(File.ReadAllText(path, Encoding.UTF8), ActivityJsonOptions);
+            if (overrides is null) return;
+            foreach (var (eventId, item) in overrides)
+            {
+                if (!HotSwitchableEvents.Contains((ushort)eventId)) continue;
+                if (!catalog.TrySetRuntimeEnabled((ushort)eventId, item.Enabled, out string? error))
+                    logger?.LogWarning("ActivityOverrideSkipped EventId={EventId} Reason={Reason}", eventId, error);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            logger?.LogWarning("ActivityOverrideLoadFailed {Error}", error.Message);
+        }
     }
 
     private LocalGmAdminReply GetOnlineReply()
