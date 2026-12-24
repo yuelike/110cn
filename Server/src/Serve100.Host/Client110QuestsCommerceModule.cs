@@ -761,6 +761,13 @@ public static class Client110QuestsCommerceModule
 
             await SendAckAsync(context, 34, packet.Sequence, completeBody, token);
 
+            // 普通任务（如 12313 领悟者卷轴）完成时也可能发放永久技能折扣、级联清除折扣任务
+            // 或升级触发自动觉醒等级。原实现只在三觉/副职业奖励时重投影技能，导致服务端已保存
+            // 自动授予的二觉主动，客户端技能窗口仍显示 0，直到重新选角入场才刷新。
+            if (character is not null && awakening is null && expertJob == 0
+                && (definition is { SkillEffects.IsEmpty: false } || definition is { CascadeClear.IsEmpty: false } || leveledUp))
+                await LocalSkillsModule.ProjectAsync(context, packet.Sequence, character, token);
+
             if (character is not null)
             {
                 var (syncedChar, syncedAssets, growthSynced) = await EnsureGrowthGuideSyncedAsync(context, character, outcome.Assets, quests, token);

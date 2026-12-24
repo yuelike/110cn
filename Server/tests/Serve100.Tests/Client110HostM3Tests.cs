@@ -36,6 +36,21 @@ public static class Client110HostM3Tests
             GiftBoxOpenAck160Flow);
         yield return ("110CN Host M3 class change C494(3B/4B)/C777/C1880 and level ticket C410(16B U64)",
             ClassChangeScrollAndLevelTicketFlow);
+        yield return ("110CN Host C34 quest with skill discount effects projects committed skills after ACK",
+            QuestSkillDiscountProjection);
+    }
+
+    private static async Task QuestSkillDiscountProjection()
+    {
+        await using var harness = await Harness.CreateAsync(LocalEntryPhase.TownReady, skillDiscountQuest: true);
+        byte[] body = new PacketWriter(10).U16(34).U16(QuestMeetId).U16(ushort.MaxValue).U16(1).U16(ushort.MaxValue).Bytes();
+        var result = await harness.DispatchAsync(34, body, seq: 31);
+        Check.Equal("Client110QuestsCompleted", result.Outcome);
+        int ack = harness.Sent.FindIndex(packet => packet.Class == 1 && packet.Opcode == 34);
+        int skills = harness.Sent.FindIndex(packet => packet.Class == 0 && packet.Opcode == 19);
+        Check.True(ack >= 0 && skills > ack, "Committed skill discount must be projected to the skill window after ACK34");
+        var n561 = harness.Sent.FindIndex(packet => packet.Class == 0 && packet.Opcode == Client110QuestPackets.ActiveQuestsOpcode);
+        Check.True(n561 > ack, "Quest projection must still follow ACK34");
     }
 
     private static async Task HiddenQuestOpening()
@@ -493,9 +508,10 @@ public static class Client110HostM3Tests
     {
         private readonly Dictionary<ushort, LocalQuestDefinition> _byId;
 
-        public SyntheticQuestCatalog()
+        public SyntheticQuestCatalog(bool skillDiscountQuest = false)
         {
             var meet = MakeQuest(QuestMeetId, LocalQuestKind.MeetNpc);
+            if (skillDiscountQuest) meet = meet with { SkillEffects = [new LocalSkillQuestEffect(0, 1, true, false)] };
             var inc = MakeQuest(QuestIncrementId, LocalQuestKind.SeekAndMeetNpc);
             var question = MakeQuest(QuestQuestionId, LocalQuestKind.Question) with { QuestionChoices = 3 };
             _byId = new Dictionary<ushort, LocalQuestDefinition>
@@ -579,11 +595,12 @@ public static class Client110HostM3Tests
             IReadOnlyList<LocalItemAsset>? initialItems = null,
             bool grantQuestPet = false,
             bool relaxedQuests = false,
-            bool masteryBook = false)
+            bool masteryBook = false,
+            bool skillDiscountQuest = false)
         {
             var executor = new SyntheticExecutor { GrantQuestPet = grantQuestPet };
             var session = new GameSession(16, executor);
-            var catalog = new SyntheticQuestCatalog();
+            var catalog = new SyntheticQuestCatalog(skillDiscountQuest);
             Harness? holder = null;
 
             KeyValuePair<RouteKey, IFrameHandler>[] entryRoutes =
