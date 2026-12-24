@@ -119,10 +119,12 @@
               <p v-if="item.mailUnsupportedReason" class="alert">{{item.mailUnsupportedReason}}</p>
               <template v-else>
                 <template v-if="item.kind==='equipment'">
+                  <label>发放数量 · 每封 1 件，最多 100 件<input v-model.number="count" min="1" max="100" type="number"></label>
                   <craft-panel :value="craft" :weapon="item.tag==='weapon'"></craft-panel>
                   <button v-if="slots.includes(item.tag)" @click="useForKit(item)">加入毕业方案 · {{tags[item.tag]}}</button>
                 </template>
-                <label v-else>数量 · 单封最多 {{fmt(Math.min(item.stackLimit||1,1000000))}}<input v-model.number="count" min="1" type="number"></label>
+                <label v-else>发放总数量 · 每封最多 {{fmt(Math.min(item.stackLimit||1,1000000))}}（超出自动拆分为多封）<input v-model.number="count" min="1" type="number"></label>
+                <p class="notice" v-if="giveSplit">{{giveSplit}}</p>
                 <label>发件人<input v-model="sender" maxlength="24"></label><label>邮件标题<input v-model="mailTitle" maxlength="120" placeholder="使用默认标题"></label>
                 <button class="primary full" @click="preview" :disabled="!ready||busy||refreshing">预览邮件</button>
               </template>
@@ -225,7 +227,7 @@
         <p v-if="r.body.sender||r.body.title">{{r.body.sender||'默认发件人'}}　{{r.body.title||'默认标题'}}</p>
         <small>{{r.body.requestId}}</small>
       </div></div>
-      <p v-if="dialog.rows.length>1" class="warning">逐条提交。若中途停止，已确认的邮件不会撤回，请到操作记录继续。</p>
+      <p v-if="dialog.rows.length>1" class="warning">共 {{dialog.rows.length}} 封，逐封提交。若中途停止，已确认的邮件不会撤回，未确认的邮件请到操作记录核对并继续。</p>
       <label class="line"><input type="checkbox" v-model="confirm">已核对账号、角色和变更内容</label>
       <div class="line end"><button @click="dialog=null">取消</button><button class="primary" :disabled="!confirm||busy" @click="submit">确认执行</button></div>
     </section>

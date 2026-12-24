@@ -1,6 +1,6 @@
 'use strict';
 const {createApp,ref,computed,onMounted,onUnmounted} = Vue;
-const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,loadout,classify,journal,pending} = GM110;
+const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,splitGrantMails,loadout,classify,journal,pending} = GM110;
 const pages = [
   ['home','角色总览','M3 20v-2a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v2M15 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8h4m-2-2v4'],
   ['give','物品发放','M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8c-1-8-10-6-6-2 1 1 3 2 6 2 1-8 10-6 6-2-1 1-3 2-6 2'],
@@ -35,6 +35,16 @@ createApp({
     const ready=computed(()=>canOperate(status.value));
     const pendingNum=computed(()=>records.value.filter(pending).length);
     const heading=computed(()=>pages.find(p=>p[0]===page.value)[1]);
+    const giveSplit=computed(()=>{
+      const x=item.value;if(!x)return '';
+      const n=Number(count.value);if(!Number.isSafeInteger(n)||n<1)return '';
+      try{
+        const parts=splitGrantMails(x,n);
+        if(parts.length<=1)return '';
+        const per=x.kind==='equipment'?'1 件':fmt(Math.min(x.stackLimit||1,1000000))+' 件';
+        return `共 ${fmt(n)} 件，将自动拆分为 ${parts.length} 封邮件（每封 ${per}）`;
+      }catch(e){return '';}
+    });
     const category=ref(''),term=ref(''),tag=ref(''),rarity=ref(-1),minimum=ref(''),results=ref([]),total=ref(0),offset=ref(0),looking=ref(false);
     const item=ref(null),count=ref(1),craft=ref(defaultCraft()),currency=ref('credit'),amount=ref(''),sender=ref('运营中心'),mailTitle=ref('');
     const plan=ref({}),resolved=ref([]),planName=ref(''),defaults=ref([]),preset=ref(''),kitStats=ref(defaultCraft());
@@ -229,9 +239,15 @@ createApp({
         let rows=[];
         switch(page.value){
           case 'give':{
-            const x=item.value,b=itemGrant(x,count.value,craft.value);
-            rows.push(request(s,ch,'grant',{...b,sender:sender.value.trim(),title:mailTitle.value.trim()},
-              x.name+' #'+x.itemId+' × '+b.count+(x.kind==='equipment'?' · '+craftText(b):'')));break;
+            const x=item.value,total=int(count.value,1,x.kind==='equipment'?100:100000000,'发放总数量');
+            const parts=splitGrantMails(x,total);
+            rows=parts.map(p=>{
+              const b=itemGrant(x,p.count,craft.value);
+              const multi=parts.length>1?` · 第 ${p.index}/${p.total} 封（每封 ${fmt(p.count)} 件）`:'';
+              return request(s,ch,'grant',{...b,sender:sender.value.trim(),title:mailTitle.value.trim()},
+                x.name+' #'+x.itemId+' × '+total+multi+(x.kind==='equipment'?' · '+craftText(b):''));
+            });
+            break;
           }
           case 'money':{
             const credit=currency.value==='credit';
@@ -316,7 +332,7 @@ createApp({
     });
     return {pages,page,heading,go,status,refresh,refreshing,busy,ready,error,detailError,info,lastSync,roles,onlineKnown,online,onMap,currentOnline,
       search,onlyOnline,visible,selected,select,target,loading,ins,inspect,fmt,time,job,locNames,colors,tags,amp,slots,category,term,tag,rarity,minimum,results,total,
-      offset,looking,lookup,chooseType,choose,item,craft,count,sender,mailTitle,useForKit,currency,amount,plan,kitStats,preset,defaults,planName,
+      offset,looking,lookup,chooseType,choose,item,craft,count,sender,mailTitle,giveSplit,useForKit,currency,amount,plan,kitStats,preset,defaults,planName,
       savePlan,loadPlan,newPlan,applyStats,resolveKit,resolveOne,editorTabs,container,switchTab,filter,owned,picked,pick,actions,change,reason,
       chapters,chapter,quest,records,pendingNum,labels,pending,resume,archive,preview,dialog,confirm,submit,titles:GM110.title,craftText,points};
   }

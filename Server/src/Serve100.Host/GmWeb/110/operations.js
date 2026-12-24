@@ -71,6 +71,34 @@ const GM110 = (() => {
     return {templateId:int(item.itemId,3,4294967295,'物品编号'),
       count:int(count,1,eq?1:Math.min(1000000,item.stackLimit||1),'邮件数量'),...(eq?equipment(item,settings):{})};
   }
+  // 将一次“总数量”拆成多封可独立提交的邮件：
+  // - 每封数量不超过单封上限（PVF 堆叠上限与 1,000,000 的较小值）；
+  // - 堆叠物品：同一模板按单封上限分封，最后一封为余数；
+  // - 装备：单封只能 1 件，总数量即封数（总数量上限 100，与界面一致）。
+  // 返回 [{count, copies}]，其中 count 为单封附件数量，copies 为该规格的封数。
+  // 不在此处生成请求编号；调用方按封生成独立请求后仍可逐封追踪与重试。
+  function splitGrant(item,total) {
+    requireThat(item?.itemId && !item.mailUnsupportedReason && !item.placeholder, item?.mailUnsupportedReason||'无效物品');
+    const eq=item.kind==='equipment';
+    requireThat(eq || item.kind==='stackable','物品类型不支持普通邮件');
+    const totalCount=int(total,1,eq?100:100000000,'发放总数量');
+    if(eq) return [{count:1,copies:totalCount}];
+    const perMail=Math.max(1,Math.min(1000000,item.stackLimit||1));
+    const full=Math.floor(totalCount/perMail), rest=totalCount%perMail, out=[];
+    if(full>0) out.push({count:perMail,copies:full});
+    if(rest>0) out.push({count:rest,copies:1});
+    return out;
+  }
+  // 把数量拆分展开为逐封计划；index 从 1 开始，便于界面显示“第几封”。
+  // 单次总数量上限：堆叠物品 100,000,000；装备 100 件。封数上限 2000，防止误操作产生超大请求列表。
+  function splitGrantMails(item,total) {
+    const parts=splitGrant(item,total);
+    const copies=parts.reduce((n,p)=>n+p.copies,0);
+    requireThat(copies<=2000,'拆分后的邮件封数超过 2000，请减少总数量');
+    const out=[];
+    for(const part of parts) for(let i=0;i<part.copies;i++) out.push({index:out.length+1,total:copies,count:part.count});
+    return out;
+  }
   function craftText(c) {
     return [c.amplificationType ? '增幅 +'+c.reinforcement+' · '+amp[c.amplificationType]+' '+c.amplificationValue
       : '强化 +'+c.reinforcement,c.forge?'锻造 +'+c.forge:'',c.qualityPercent?'品级 '+c.qualityPercent+'%':''].filter(Boolean).join(' · ');
@@ -133,6 +161,6 @@ const GM110 = (() => {
     }
     return entries;
   }
-  return {tags,slots,job,amp,title,labels,int,parse,canOperate,request,craftText,itemGrant,loadout,classify,verifyTarget,journal,pending,storageKey};
+  return {tags,slots,job,amp,title,labels,int,parse,canOperate,request,craftText,itemGrant,splitGrant,splitGrantMails,loadout,classify,verifyTarget,journal,pending,storageKey};
 })();
 if(typeof module!=='undefined') module.exports=GM110;
