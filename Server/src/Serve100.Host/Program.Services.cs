@@ -55,7 +55,8 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>new LocalGmWeiyangMailRules(sp.GetRequiredService<ILocalWeiyangOddCatalog>(),
                 sp.GetRequiredService<ILocalWeiyangAssetCatalog>()));
             builder.Services.AddSingleton(sp=>new LocalFakePlayerService(root,sp.GetRequiredService<LocalPlayerConnections>(),
-                sp.GetService<ILocalTownRoutes>(),sp.GetService<ILogger<LocalFakePlayerService>>()));
+                sp.GetService<ILocalTownRoutes>(),sp.GetService<ILogger<LocalFakePlayerService>>(),
+                items:sp.GetService<ILocalItemTemplates>(), commerce:sp.GetService<LocalCommerceCatalog>()));
             builder.Services.AddSingleton<IHostedService>(sp=>sp.GetRequiredService<LocalFakePlayerService>());
             builder.Services.AddSingleton(sp=>
             {

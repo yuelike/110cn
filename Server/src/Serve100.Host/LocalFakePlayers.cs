@@ -1,9 +1,9 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -34,6 +34,10 @@ public sealed record FakePlayerDefinition
     public bool ChatEnabled { get; init; } = true;
     public string[] ChatMessages { get; init; } = [];
     public int ChatIntervalMs { get; init; } = 15000;
+    /// <summary>穿戴装备模板 ID（武器/防具/首饰/特殊装备）；空表示使用按职业的默认完整装备模板。</summary>
+    public uint[] EquipmentTemplateIds { get; init; } = [];
+    /// <summary>穿戴装扮模板 ID（avatar）；空表示不穿戴额外装扮，使用职业默认外观。</summary>
+    public uint[] AvatarTemplateIds { get; init; } = [];
 }
 
 /// <summary>
@@ -84,6 +88,8 @@ public sealed class LocalFakePlayerService : BackgroundService
     private readonly string _path;
     private readonly LocalPlayerConnections _players;
     private readonly ILocalTownRoutes? _towns;
+    private readonly ILocalItemTemplates? _items;
+    private readonly LocalCommerceCatalog? _commerce;
     private readonly ILogger<LocalFakePlayerService>? _log;
     private readonly Func<DateTimeOffset> _clock;
     private readonly object _gate = new();
@@ -96,12 +102,15 @@ public sealed class LocalFakePlayerService : BackgroundService
     private bool _loaded;
 
     public LocalFakePlayerService(string root, LocalPlayerConnections players, ILocalTownRoutes? towns = null,
-        ILogger<LocalFakePlayerService>? log = null, Func<DateTimeOffset>? clock = null)
+        ILogger<LocalFakePlayerService>? log = null, Func<DateTimeOffset>? clock = null,
+        ILocalItemTemplates? items = null, LocalCommerceCatalog? commerce = null)
     {
         _root = Path.GetFullPath(root);
         _path = Path.Combine(_root, "runtime", "fake-players.json");
         _players = players;
         _towns = towns;
+        _items = items;
+        _commerce = commerce;
         _log = log;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
@@ -120,7 +129,7 @@ public sealed class LocalFakePlayerService : BackgroundService
     public LocalGmAdminReply GetReply()
     {
         try { return new("Ok") { FakePlayers = List() }; }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
     }
 
@@ -132,7 +141,7 @@ public sealed class LocalFakePlayerService : BackgroundService
             var saved = Set(definition);
             return new("Ok") { FakePlayers = List() };
         }
-        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
     }
 
@@ -178,7 +187,7 @@ public sealed class LocalFakePlayerService : BackgroundService
             bool removed = Delete(id);
             return removed ? new("Ok") { FakePlayers = List() } : new("Rejected", "假人不存在：" + id);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
     }
 
@@ -332,6 +341,7 @@ public sealed class LocalFakePlayerService : BackgroundService
     private List<byte[]> EntryFrames(LocalPlayerConnectionView viewer, FakePlayerDefinition definition, RuntimeFake fake)
     {
         var view = BuildView(definition, (byte)viewer.Identity.ChannelId, fake.CurrentX, fake.CurrentY);
+        // 与真实玩家城镇入场一致：N2 Mode0 已携带完整穿戴摘要（含装备/装扮模板、强化与颜色），随后 N23 标记同场景。
         return
         [
             Frame(LocalEntryPackets.RosterOpcode, Client110EntryPackets.Mode0(view)),
@@ -339,16 +349,110 @@ public sealed class LocalFakePlayerService : BackgroundService
         ];
     }
 
-    private static LocalCharacterView BuildView(FakePlayerDefinition definition, byte channel, ushort x, ushort y)
-        => new(definition.Id, definition.Name, definition.Job, definition.Level, definition.GrowType,
+    private LocalCharacterView BuildView(FakePlayerDefinition definition, byte channel, ushort x, ushort y)
+    {
+        var worn = BuildWorn(definition);
+        var weapon = worn.FirstOrDefault(row => row.Slot == 12);
+        LocalWeaponView? plainWeapon = weapon is null
+            ? null
+            : new(weapon.TemplateId, weapon.QualitySeed == 0 ? 1u : weapon.QualitySeed, weapon.Durability);
+        // Worn 用于 Mode0 的穿戴摘要；必须包含真实武器/防具/首饰/特殊装备/装扮，客户端按模板渲染外观。
+        var view = new LocalCharacterView(definition.Id, definition.Name, definition.Job, definition.Level, definition.GrowType,
             Created: 1700000000u, Stats: ActorStats, TutorialDone: true,
             Town: checked((byte)definition.Town), Area: checked((byte)definition.Area),
             X: x, Y: y, Direction: definition.Direction, AreaState: 3,
-            Experience: 0, FatigueUsed: 0, FatigueLimit: 156, Weapon: null)
+            Experience: 0, FatigueUsed: 0, FatigueLimit: 156, Weapon: plainWeapon)
         {
             ServerGroup = (byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
-            Channel = channel
+            Channel = channel,
+            Worn = worn,
+            EquipmentSlotMask = (byte)(worn.Count == 0 ? 0 : 0x7F)
         };
+        return view;
+    }
+
+    private IReadOnlyList<LocalEquipmentView> BuildWorn(FakePlayerDefinition definition)
+    {
+        var rows = new List<LocalEquipmentView>();
+        if (_items is null)
+        {
+            if ((definition.EquipmentTemplateIds?.Length ?? 0) > 0 || (definition.AvatarTemplateIds?.Length ?? 0) > 0)
+                throw new InvalidDataException("当前运行模式未加载装备资源，不能配置装备或装扮模板");
+            return rows;
+        }
+        uint[] equipmentIds = definition.EquipmentTemplateIds is { Length: > 0 }
+            ? definition.EquipmentTemplateIds
+            : DefaultEquipmentFor(definition.Job);
+        var distinctEquipment = equipmentIds.Distinct().ToArray();
+        if (_items is LocalPvfItemTemplates pvfTemplates) pvfTemplates.Prepare(distinctEquipment);
+        foreach (uint templateId in distinctEquipment)
+        {
+            var template = _items?.Get(templateId);
+            if (template is null) throw new InvalidDataException($"假人装备模板不存在或未准备：{templateId}");
+            if (template.Kind is not (LocalItemKind.Equipment or LocalItemKind.Weapon))
+                throw new InvalidDataException($"假人装备模板不是装备：{templateId}");
+            byte slot = checked((byte)template.WornSlot);
+            if (slot is > 36 or 26 or 30 or 31 or 33)
+                throw new InvalidDataException($"假人装备槽位不受支持：{templateId}");
+            byte[] raw = new byte[119];
+            // 使用模板真实耐久上限；武器摘要只携带强化等级，其他装备使用模板默认耐久。
+            ushort durability = template.MaximumDurability == 0 ? (ushort)0 : template.MaximumDurability;
+            uint qualitySeed = (uint)(100000 + (templateId % 800000));
+            var view = new LocalEquipmentView(slot, templateId, qualitySeed, durability, raw)
+            {
+                Reinforcement = slot == 12 ? (byte)12 : (byte)0,
+                Forge = slot == 12 ? (byte)8 : (byte)0
+            };
+            rows.Add(view);
+        }
+        uint[] avatarIds = definition.AvatarTemplateIds ?? [];
+        foreach (uint templateId in avatarIds.Distinct())
+        {
+            if (_commerce is null) throw new InvalidDataException("假人装扮需要服务端商业资源目录");
+            _commerce.PrepareGmSpecialItem(templateId);
+            var product = _commerce.FindGmSpecialItem(templateId)
+                ?? throw new InvalidDataException($"假人装扮模板不存在或不可用：{templateId}");
+            var template = product.Template;
+            if (template.Kind != LocalSpecialItemKind.Avatar || template.WornSlot > 11)
+                throw new InvalidDataException($"假人装扮模板不是可穿戴装扮：{templateId}");
+            var ability = product.Abilities.Where(row => row.Key != 255 && (row.Value & template.UsableJobs) != 0).OrderBy(row => row.Key).Select(row => row.Key).FirstOrDefault();
+            if (!product.Abilities.ContainsKey(ability))
+                throw new InvalidDataException($"假人装扮模板没有合法能力选项：{templateId}");
+            var grant = LocalGiftSpecialRewards.Avatar(
+                new LocalAvatarBoxProduct(template, product.Abilities) { Model = product.Model, ResourcePeriod = product.ResourcePeriod, AllowsUnselectedAbility = product.AllowsUnselectedAbility },
+                ability, _clock(), (uint)(200000 + (templateId % 700000)));
+            var asset = new LocalSpecialAsset(Guid.NewGuid(), grant.Template, Location: 3, Slot: grant.Template.WornSlot,
+                grant.Attributes, grant.Core153, Avatar: grant.Avatar is { } a ? a with { DetailId = Guid.NewGuid() } : null);
+            rows.Add(LocalSpecialAssetsModule.EquipmentView(asset, _clock()));
+        }
+        return rows.OrderBy(row => row.Slot).ToArray();
+    }
+
+    private static uint[] DefaultEquipmentFor(byte job)
+    {
+        uint weapon = job switch
+        {
+            0 or 9 => 101001075,       // 短剑
+            1 or 7 => 102010879,       // 臂铠
+            2 or 5 => 104000854,       // 左轮
+            3 or 8 => 106030905,       // 法杖
+            4 or 14 => 108000797,      // 光杖
+            6 => 109000751,            // 匕首
+            10 => 106040778,           // 扫把
+            11 => 101031118,           // 巨剑
+            12 => 101011250,           // 太刀
+            13 => 114000449,           // 长枪
+            15 => 116000339,           // 长刀
+            16 => 117010194,           // 弓
+            _ => 101001075
+        };
+        return
+        [
+            weapon,
+            100090827, 100190750, 100140804, 100240752, 100290786,
+            100313427, 100301703, 100323297, 100345839, 100353982, 100390894
+        ];
+    }
 
     private static bool IsEligibleViewer(LocalPlayerConnectionView view)
     {
@@ -495,6 +599,13 @@ public sealed class LocalFakePlayerService : BackgroundService
         string name = (input.Name ?? "").Trim();
         var messages = (input.ChatMessages ?? []).Select(row => (row ?? "").Trim()).Where(row => row.Length > 0).ToArray();
         if (messages.Length > MaximumMessages) throw new InvalidDataException($"每个假人最多配置 {MaximumMessages} 条聊天语句");
+        var equipment = (input.EquipmentTemplateIds ?? []).Distinct().ToArray();
+        var avatars = (input.AvatarTemplateIds ?? []).Distinct().ToArray();
+        if (equipment.Length > 24) throw new InvalidDataException("每个假人最多配置 24 件装备");
+        if (avatars.Length > 24) throw new InvalidDataException("每个假人最多配置 24 件装扮");
+        if (equipment.Any(id => id is 0 or uint.MaxValue)) throw new InvalidDataException("假人装备模板编号无效");
+        if (avatars.Any(id => id is 0 or uint.MaxValue)) throw new InvalidDataException("假人装扮模板编号无效");
+        // 装备与装扮模板 ID 仅在服务端资源目录可用时校验并投影外观；无资源目录的离线/单元测试环境保持空列表。
         if (messages.Any(row => row.Length >= 256 || row.Any(char.IsControl))) throw new InvalidDataException("假人聊天语句过长或包含控制字符");
         if (input.Town is 0 or > byte.MaxValue || input.Area > byte.MaxValue) throw new InvalidDataException("假人城镇/区域超出 110CN 城镇投影范围");
         if (input.Town == 38 && input.Area == 1) throw new InvalidDataException("赛丽亚房间(38/1)是私人房间，假人只能配置在公共城镇区域");
@@ -512,7 +623,9 @@ public sealed class LocalFakePlayerService : BackgroundService
         {
             Id = id,
             Name = name,
-            ChatMessages = messages
+            ChatMessages = messages,
+            EquipmentTemplateIds = equipment,
+            AvatarTemplateIds = avatars
         };
     }
 
@@ -530,7 +643,11 @@ public sealed class LocalFakePlayerService : BackgroundService
             catch (ProtocolException error) { throw new InvalidDataException("假人聊天语句无效：" + error.Message); }
         }
         // Mode0 encodes the actor immediately so invalid field combinations fail at configuration time.
-        _ = Client110EntryPackets.Mode0(BuildView(definition, checked((byte)definition.ChannelId), definition.X, definition.Y));
+        if (_items is not null || (definition.EquipmentTemplateIds?.Length ?? 0) == 0 && (definition.AvatarTemplateIds?.Length ?? 0) == 0)
+        {
+            var view = BuildView(definition, checked((byte)definition.ChannelId), definition.X, definition.Y);
+            _ = Client110EntryPackets.Mode0(view);
+        }
     }
 
     private void EnsureLoaded()

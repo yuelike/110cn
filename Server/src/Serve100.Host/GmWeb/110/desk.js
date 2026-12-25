@@ -61,7 +61,10 @@ createApp({
     const opsKind=ref('RestoreFatigue'),contractType=ref(22),contractDays=ref(30),mailIds=ref(''),forceDelete=ref(false),wallet=ref({ceraDelta:0,goldDelta:0,coinDelta:0});
     const audit=ref({total:0,entries:[]}),auditOffset=ref(0),auditLimit=50,auditLoading=ref(false),auditFilters=ref({account:'',action:'',q:''});
     const fakePlayers=ref([]),fakeLoading=ref(false),fakeBusy=ref(false),fakeEditing=ref(false);
-    const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000});
+    const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000,equipmentTemplateIds:[],avatarTemplateIds:[]});
+    const fakeEquipText=ref(''),fakeAvatarText=ref('');
+    const fakeEquipPresets=[['全套吞噬本源+毕业防具',[101001075,100090827,100190750,100140804,100240752,100290786,100313427,100301703,100323297,100345839,100353982,100390894]],['100级明慧套',[101000849,100050867,100150738,100100768,100200712,100250730,100312764,100301054,100322643,100345170,100353331,100390258]],['最高天套',[101000856,100050885,100150756,100100786,100200730,100250748,100312830,100301120,100322709,100345236,100353397,100390324]],['仅武器',[101001075]]];
+    const fakeAvatarPresets=[['无额外装扮',[]],['鬼剑士默认套',[39278,39400,40600,41000,41800,42200]],['格斗家默认套',[43400,44600,45000,45800,46200]],['神枪手默认套',[47400,48426,48600,49000,49800,50200]],['魔法师默认套',[51265,51400,52600,53000,53800,54200]],['光职者默认套',[55400,55820,56600,57000,57800,58200]],['暗夜使者默认套',[1720000,1730000,1750000,1760000,1770000,1790000,1800000]]];
     const fakeForm=ref(fakeBlank()),fakeMessagesText=ref(''),fakeSayId=ref(0),fakeSayText=ref('');
     const fakeChannels=[[11,'贝尔玛尔公国'],[12,'凡内斯王国'],[13,'第七帝国'],[14,'魔界'],[15,'德洛斯帝国'],[16,'瓦哈伊特'],[19,'神界'],[17,'神界（高级地下城）'],[36,'交易 - 拍卖行']];
     const fakeJobs=['男鬼剑士','女格斗家','男神枪手','女魔法师','男圣职者','女神枪手','暗夜使者','男格斗家','男魔法师','黑暗武士','缔造者','女鬼剑士','守护者','魔枪士','女圣职者','枪剑士','弓箭手'];
@@ -244,7 +247,11 @@ ${a.note}`))return;
     function editFake(p){
       fakeEditing.value=true;
       fakeForm.value=p?JSON.parse(JSON.stringify(p)):fakeBlank();
+      fakeForm.value.equipmentTemplateIds=fakeForm.value.equipmentTemplateIds||[];
+      fakeForm.value.avatarTemplateIds=fakeForm.value.avatarTemplateIds||[];
       fakeMessagesText.value=(fakeForm.value.chatMessages||[]).join('\n');
+      fakeEquipText.value=fakeForm.value.equipmentTemplateIds.join(', ');
+      fakeAvatarText.value=fakeForm.value.avatarTemplateIds.join(', ');
       fakeSayId.value=p?p.id:0;
       error.value='';info.value='';
     }
@@ -259,7 +266,10 @@ ${a.note}`))return;
       const growType=typeof f.growType==='string'?parseInt(f.growType,16):Number(f.growType);
       if(!Number.isFinite(growType)){fail(Error('GrowType 格式无效，例如 0x33'));return}
       // 0x33 字符串经 parseInt(...,16) 得到十进制 51，可直接提交给服务端 byte。
-      const payload={...f,name,chatMessages:messages,id:Number(f.id)||0,job:Number(f.job),level:Number(f.level),growType,channelId:Number(f.channelId),town:Number(f.town),area:Number(f.area),x:Number(f.x),y:Number(f.y),direction:Number(f.direction),moveRadius:Number(f.moveRadius),moveSpeed:Number(f.moveSpeed),moveIntervalMs:Number(f.moveIntervalMs),chatIntervalMs:Number(f.chatIntervalMs),enabled:!!f.enabled,moveEnabled:!!f.moveEnabled,chatEnabled:!!f.chatEnabled};
+      const parseIds=(text,label)=>{const arr=String(text||'').split(/[\s,，]+/).filter(Boolean).map(x=>Number(x));if(arr.some(x=>!Number.isSafeInteger(x)||x<=0||x>4294967295))throw Error(label+'模板 ID 无效');return [...new Set(arr)]};
+      let eqIds,avIds;
+      try{eqIds=parseIds(fakeEquipText.value,'装备');avIds=parseIds(fakeAvatarText.value,'装扮')}catch(e){fail(e);return}
+      const payload={...f,name,chatMessages:messages,id:Number(f.id)||0,job:Number(f.job),level:Number(f.level),growType,channelId:Number(f.channelId),town:Number(f.town),area:Number(f.area),x:Number(f.x),y:Number(f.y),direction:Number(f.direction),moveRadius:Number(f.moveRadius),moveSpeed:Number(f.moveSpeed),moveIntervalMs:Number(f.moveIntervalMs),chatIntervalMs:Number(f.chatIntervalMs),enabled:!!f.enabled,moveEnabled:!!f.moveEnabled,chatEnabled:!!f.chatEnabled,equipmentTemplateIds:eqIds,avatarTemplateIds:avIds};
       fakeBusy.value=true;error.value='';info.value='';
       try{
         const data=await api('fake-player',payload);
@@ -529,6 +539,6 @@ ${a.note}`))return;
       activities,activitiesLoading,activityFilter,activityBusy,hotActivities,shownActivities,loadActivities,toggleActivity,
       opsKind,contractType,contractDays,mailIds,forceDelete,wallet,contractTypes,
       audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl,
-      fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
+      fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeEquipText,fakeAvatarText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
   }
 }).mount('#desk');
