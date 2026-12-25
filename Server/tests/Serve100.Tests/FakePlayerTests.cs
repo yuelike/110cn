@@ -15,6 +15,7 @@ internal static class FakePlayerTests
         yield return ("Fake player projects N2 Mode0 and N23 to same-scene real viewer then N22 moves and N12 chat", VisibilityMovementAndChat);
         yield return ("Fake player GM admin saves lists speaks and deletes without touching real player sessions", AdminOperations);
         yield return ("Fake player movement stays inside radius and grid codes remain valid", MovementBounds);
+        yield return ("Fake player global switch stops projection removes seen actors persists and blocks speech", GlobalSwitch);
     }
 
     private sealed record Publish(LocalAccountSnapshot Account, LocalChannelState Channel) : SessionCommand;
@@ -214,6 +215,14 @@ internal static class FakePlayerTests
             Check.Equal("管理员假人", saved.FakePlayers!.Single().Name);
             await fakeService.TickAsync();
             Check.Equal(2, viewer.Frames.Count);
+            var off = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("fake-players-enabled") { Enabled = false }, timeout.Token, database);
+            Check.Equal("Ok", off.Status);
+            Check.False(off.FakePlayersEnabled ?? true);
+            var blockedSay = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("fake-player-say") { CharacterId = id, Text = "关闭时说话" }, timeout.Token, database);
+            Check.Equal("Rejected", blockedSay.Status);
+            var on = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("fake-players-enabled") { Enabled = true }, timeout.Token, database);
+            Check.Equal("Ok", on.Status);
+            Check.True(on.FakePlayersEnabled ?? false);
             var said = await LocalGmOperatorService.CallAdminAsync(root, new LocalGmAdminRequest("fake-player-say") { CharacterId = id, Text = "立即说话" }, timeout.Token, database);
             Check.Equal("Ok", said.Status);
             Check.Equal(1, said.SentCount);
@@ -247,6 +256,69 @@ internal static class FakePlayerTests
             var grid = (byte)item.GetType().GetProperty("LastGrid")!.GetValue(item)!;
             Check.True(grid is >= 1 and <= 9, "grid out of range");
         }
+    }
+
+    private static async Task GlobalSwitch()
+    {
+        long nowMs = 1_800_000_000_000;
+        var clock = () => DateTimeOffset.FromUnixTimeMilliseconds(nowMs);
+        string root = Root("global");
+        await using var players = new LocalPlayerConnections(8);
+        await using var viewer = new Viewer();
+        await viewer.InitializeAsync("cloud:1", 201, "真人甲", 19, 38, 0);
+        players.Register(viewer.Session);
+        viewer.Binding = players.BindAuthenticated(viewer.Session, TransportKind.Game, "cloud:1", 19,
+            (raw, guard, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (guard?.Invoke() == false) throw new OperationCanceledException("stale");
+                viewer.Frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, () => { });
+        players.Admit(viewer.Binding);
+        var service = Service(root, players, new LooseTownRoutes(), clock);
+        var fake = service.Set(Sample("全局甲", 19, 38, 0, 520, 230) with { MoveEnabled = true, MoveIntervalMs = 500, ChatEnabled = true, ChatMessages = ["你好"], ChatIntervalMs = 2000 });
+        await service.TickAsync();
+        Check.Equal(2, viewer.Frames.Count);
+        Check.True(service.GlobalEnabled);
+        viewer.Frames.Clear();
+        var off = service.SetGlobalEnabledReply(false);
+        Check.Equal("Ok", off.Status);
+        Check.False(off.FakePlayersEnabled ?? true);
+        Check.False(service.GlobalEnabled);
+        Check.Equal(1, service.List().Length); // config retained
+        await service.TickAsync();
+        Check.Equal(1, viewer.Frames.Count);
+        Check.Equal((ushort)6, viewer.Frames[0].Opcode);
+        Check.Equal(fake.Id, BinaryPrimitives.ReadUInt16LittleEndian(viewer.Frames[0].Body));
+        viewer.Frames.Clear();
+        // While off, no movement or automatic chat is projected.
+        nowMs += 5000;
+        await service.TickAsync();
+        Check.Equal(0, viewer.Frames.Count);
+        var sayOff = await service.SayReplyAsync(fake.Id, "关闭时不应说话", default);
+        Check.Equal("Rejected", sayOff.Status);
+        Check.Equal(0, viewer.Frames.Count);
+        // Persisted off state survives a restart.
+        var reloaded = Service(root, players, new LooseTownRoutes(), clock);
+        Check.False(reloaded.GlobalEnabled);
+        Check.Equal(1, reloaded.List().Length);
+        var on = reloaded.SetGlobalEnabledReply(true);
+        Check.Equal("Ok", on.Status);
+        Check.True(on.FakePlayersEnabled ?? false);
+        await reloaded.TickAsync();
+        Check.Equal(2, viewer.Frames.Count);
+        Check.Equal(LocalEntryPackets.RosterOpcode, viewer.Frames[0].Opcode);
+        Check.Equal(LocalEntryPackets.AreaOpcode, viewer.Frames[1].Opcode);
+        viewer.Frames.Clear();
+        var sayOn = await reloaded.SayReplyAsync(fake.Id, "重新开启后说话", default);
+        Check.Equal("Ok", sayOn.Status);
+        Check.Equal(1, sayOn.SentCount);
+        Check.Equal(1, viewer.Frames.Count);
+        Check.Equal(Client110SocialPackets.ChatNoticeOpcode, viewer.Frames[0].Opcode);
+        var unchanged = reloaded.SetGlobalEnabledReply(true);
+        Check.Equal("Ok", unchanged.Status);
+        Check.True(unchanged.FakePlayersEnabled ?? false);
     }
 
     private sealed class LooseTownRoutes : ILocalTownRoutes

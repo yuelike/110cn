@@ -153,6 +153,8 @@ public sealed record LocalGmAdminReply(string Status, string? Reason = null)
     public LocalGmActivityInfo? Activity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FakePlayerDefinition[]? FakePlayers { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FakePlayersEnabled { get; init; }
 }
 
 public sealed record LocalGmActivityInfo(
@@ -209,6 +211,7 @@ public sealed partial class LocalGmOperatorService
             "activities" => GetActivitiesReply(),
             "activity" => SetActivityEnabled(request),
             "fake-players" => _fakePlayers?.GetReply() ?? new("Rejected", "当前运行模式未启用在线假人"),
+            "fake-players-enabled" => _fakePlayers?.SetGlobalEnabledReply(request.Enabled) ?? new("Rejected", "当前运行模式未启用在线假人"),
             "fake-player-set" => _fakePlayers?.SetReply(request.FakePlayer) ?? new("Rejected", "当前运行模式未启用在线假人"),
             "fake-player-delete" => _fakePlayers?.DeleteReply(request.CharacterId) ?? new("Rejected", "当前运行模式未启用在线假人"),
             "fake-player-say" => _fakePlayers is null ? new("Rejected", "当前运行模式未启用在线假人") : await _fakePlayers.SayReplyAsync(request.CharacterId, request.Text, token),

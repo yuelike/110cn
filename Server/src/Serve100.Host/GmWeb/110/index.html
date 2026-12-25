@@ -18,7 +18,7 @@
     <label v-if="value.qualityPercent!=null">品级 %<input type="number" min="0" max="100" v-model.number="value.qualityPercent"></label>
   </div>
 </template>
-<div id="desk" v-cloak>
+<div id="desk" v-cloak :class="{'no-rail':!needsCharacter}">
   <nav>
     <div class="brand"><svg viewBox="0 0 40 44"><path d="M20 2 38 12 38 32 20 42 2 32 2 12Z M10 16 20 10 30 16 20 22Z M10 16v11l10 6 10-6V16 M20 22v11"/></svg>110CN <small>GM</small></div>
     <p>运营工作台</p>
@@ -27,7 +27,7 @@
     </button>
     <footer><i :class="{live:ready}"></i>{{ready?'管理服务在线':'等待管理服务'}}<small>110CN · 本机连接</small></footer>
   </nav>
-  <aside>
+  <aside v-if="needsCharacter">
     <div class="directory">
       <h3>角色列表 <small>{{roles.length}}</small></h3>
       <input placeholder="角色名、账号或编号" v-model="search" type="search" autocomplete="off">
@@ -46,7 +46,7 @@
       <button @click="refresh" :disabled="busy||refreshing"><svg viewBox="0 0 24 24"><path d="M20 6v6h-6M4 18v-6h6M20 12a8 8 0 0 0-15-4m-1 4a8 8 0 0 0 15 4"/></svg>{{refreshing?'同步中…':'刷新数据'}}</button>
     </header>
     <article>
-      <div class="target" v-if="target">
+      <div class="target" v-if="needsCharacter&&target">
         <div class="seal">{{target.name.slice(0,1)}}</div>
         <div><h2>{{target.name}} <em>Lv.{{target.level}}</em></h2><small>{{job(target.job)}}　角色 #{{selected}}</small></div>
         <div class="account"><small>所属账号</small>{{target.account}}</div>
@@ -120,7 +120,12 @@
         <section>
           <h3>在线假人 <small>{{fakePlayers.length}} 个 · 仅出现在公共城镇</small><button @click="loadFakePlayers" :disabled="fakeLoading||fakeBusy||!ready">{{fakeLoading?'读取中…':'刷新假人'}}</button></h3>
           <p>假人只存在于服务端内存和 <code>runtime/fake-players.json</code> 配置中，不创建账号、存档或资产；启用后会在同频道同城镇区域的真实玩家客户端里显示为可移动、会说话的角色。保存后立即生效，重启保持。</p>
-          <div class="line wrap"><button class="primary" @click="newFake" :disabled="fakeBusy||!ready">新建假人</button></div>
+          <div class="fake-global" :class="{on:fakeGlobalEnabled,off:!fakeGlobalEnabled}">
+            <div><b>在线假人全局开关</b><span class="pill" :class="{green:fakeGlobalEnabled,red:!fakeGlobalEnabled}">{{fakeGlobalEnabled?'已开启':'已关闭'}}</span>
+              <small>{{fakeGlobalEnabled?'假人正在按各自配置显示、移动和自动说话；关闭后所有假人立即从玩家画面移除并停止活动，配置和列表保留。':'所有假人已停止：不会向任何玩家投影或发送移动/聊天，配置和列表保留；重新开启后恢复。'}}</small></div>
+            <button :class="fakeGlobalEnabled?'':'primary'" @click="toggleFakeGlobal" :disabled="!ready||fakeBusy||fakeGlobalBusy">{{fakeGlobalBusy?'切换中…':fakeGlobalEnabled?'关闭全部假人':'开启全部假人'}}</button>
+          </div>
+          <div class="line wrap"><button class="primary" @click="newFake" :disabled="fakeBusy||!ready">新建假人</button><small v-if="!fakeGlobalEnabled">全局开关关闭时仍可编辑或删除配置，但不会投影到游戏。</small></div>
           <div class="scroll">
             <div class="record" v-for="p of fakePlayers" :key="p.id">
               <div class="line wrap"><b>{{p.name}} #{{p.id}}</b><span class="pill" :class="{green:p.enabled,red:!p.enabled}">{{p.enabled?'启用':'停用'}}</span><small>频道 {{p.channelId}} · {{p.town}}/{{p.area}} · ({{p.x}},{{p.y}}) · 移动{{p.moveEnabled?'开':'关'}} · 聊天{{p.chatEnabled?'开':'关'}}</small></div>
@@ -170,7 +175,8 @@
             <p>从已保存的假人中选择一个，向当前同频道、同城镇、同区域的在线玩家发送一条区域聊天。</p>
             <label>假人<select v-model.number="fakeSayId"><option :value="0">请选择假人</option><option v-for="p of fakePlayers" :key="p.id" :value="p.id">{{p.name}} #{{p.id}}（{{p.enabled?'启用':'停用'}}）</option></select></label>
             <label>说话内容<textarea v-model="fakeSayText" rows="3" maxlength="255" placeholder="输入假人要说的话"></textarea></label>
-            <button class="primary full" @click="sayFake" :disabled="!ready||fakeBusy||!fakeSayId||!fakeSayText.trim()">让假人说话</button>
+            <button class="primary full" @click="sayFake" :disabled="!ready||fakeBusy||!fakeGlobalEnabled||!fakeSayId||!fakeSayText.trim()">让假人说话</button>
+            <p class="warning" v-if="!fakeGlobalEnabled">在线假人全局开关已关闭，无法让假人说话；请先开启全局开关。</p>
             <p class="warning">假人必须先保存并启用，且与在线玩家处于同一城镇区域；否则只会保存配置，不会送达任何人。</p>
           </section>
         </div>

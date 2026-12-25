@@ -75,7 +75,7 @@ public sealed class GmGatewayBridge
                     "maintenance" => Allowed(admin.Maintenance?.Account),
                     "activities" => backend.Policy.OperatorAllAccounts,
                     "activity" => backend.Policy.OperatorAllAccounts && admin.Enabled is not null,
-                    "fake-players" or "fake-player-set" or "fake-player-delete" or "fake-player-say" => backend.Policy.OperatorAllAccounts,
+                    "fake-players" or "fake-players-enabled" or "fake-player-set" or "fake-player-delete" or "fake-player-say" => backend.Policy.OperatorAllAccounts,
                     _ => false
                 },
                 LocalGmMailGrantCommand mail => Allowed(mail.Account),

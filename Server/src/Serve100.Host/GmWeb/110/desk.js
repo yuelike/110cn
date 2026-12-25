@@ -1,6 +1,7 @@
 'use strict';
 const {createApp,ref,computed,onMounted,onUnmounted} = Vue;
 const {tags,slots,job,amp,labels,canOperate,parse,int,request,verifyTarget,craftText,itemGrant,splitGrantMails,loadout,classify,journal,pending,contractTypes,mailIdList} = GM110;
+const charPages = ['home','give','money','points','kit','items','quest','ops'];
 const pages = [
   ['home','角色总览','M3 20v-2a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v2M15 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8h4m-2-2v4'],
   ['give','物品发放','M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8c-1-8-10-6-6-2 1 1 3 2 6 2 1-8 10-6 6-2-1 1-3 2-6 2'],
@@ -40,6 +41,7 @@ createApp({
     const ready=computed(()=>canOperate(status.value));
     const pendingNum=computed(()=>records.value.filter(pending).length);
     const heading=computed(()=>pages.find(p=>p[0]===page.value)[1]);
+    const needsCharacter=computed(()=>charPages.includes(page.value));
     const giveSplit=computed(()=>{
       const x=item.value;if(!x)return '';
       const n=Number(count.value);if(!Number.isSafeInteger(n)||n<1)return '';
@@ -60,7 +62,7 @@ createApp({
     const activities=ref([]),activitiesLoading=ref(false),activityFilter=ref('all'),activityBusy=ref(false);
     const opsKind=ref('RestoreFatigue'),contractType=ref(22),contractDays=ref(30),mailIds=ref(''),forceDelete=ref(false),wallet=ref({ceraDelta:0,goldDelta:0,coinDelta:0});
     const audit=ref({total:0,entries:[]}),auditOffset=ref(0),auditLimit=50,auditLoading=ref(false),auditFilters=ref({account:'',action:'',q:''});
-    const fakePlayers=ref([]),fakeLoading=ref(false),fakeBusy=ref(false),fakeEditing=ref(false);
+    const fakePlayers=ref([]),fakeLoading=ref(false),fakeBusy=ref(false),fakeEditing=ref(false),fakeGlobalEnabled=ref(true),fakeGlobalBusy=ref(false);
     const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000,equipmentTemplateIds:[],avatarTemplateIds:[]});
     const fakeEquipText=ref(''),fakeAvatarText=ref('');
     const fakeEquipPresets=[['全套吞噬本源+毕业防具',[101001075,100090827,100190750,100140804,100240752,100290786,100313427,100301703,100323297,100345839,100353982,100390894]],['100级明慧套',[101000849,100050867,100150738,100100768,100200712,100250730,100312764,100301054,100322643,100345170,100353331,100390258]],['最高天套',[101000856,100050885,100150756,100100786,100200730,100250748,100312830,100301120,100322709,100345236,100353397,100390324]],['仅武器',[101001075]]];
@@ -68,7 +70,7 @@ createApp({
     const fakeForm=ref(fakeBlank()),fakeMessagesText=ref(''),fakeSayId=ref(0),fakeSayText=ref('');
     const fakeChannels=[[11,'贝尔玛尔公国'],[12,'凡内斯王国'],[13,'第七帝国'],[14,'魔界'],[15,'德洛斯帝国'],[16,'瓦哈伊特'],[19,'神界'],[17,'神界（高级地下城）'],[36,'交易 - 拍卖行']];
     const fakeJobs=['男鬼剑士','女格斗家','男神枪手','女魔法师','男圣职者','女神枪手','暗夜使者','男格斗家','男魔法师','黑暗武士','缔造者','女鬼剑士','守护者','魔枪士','女圣职者','枪剑士','弓箭手'];
-    const auditLabels={grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护',ItemMail:'物品邮件',GoldMail:'金币邮件',WeiyangMail:'未央定制玉',EditItem:'物品编辑',SetSkillPoints:'SP/TP',RestoreFatigue:'恢复疲劳',SetContract:'账号契约',DeleteMails:'清理邮件',WalletDelta:'货币增减',Notice:'在线公告',Kick:'踢下线',Activity:'活动管理',FakePlayer:'在线假人',FakePlayerDelete:'删除假人',FakePlayerSay:'假人发言',Credit:'点券充值'};
+    const auditLabels={grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护',ItemMail:'物品邮件',GoldMail:'金币邮件',WeiyangMail:'未央定制玉',EditItem:'物品编辑',SetSkillPoints:'SP/TP',RestoreFatigue:'恢复疲劳',SetContract:'账号契约',DeleteMails:'清理邮件',WalletDelta:'货币增减',Notice:'在线公告',Kick:'踢下线',Activity:'活动管理',FakePlayer:'在线假人',FakePlayerDelete:'删除假人',FakePlayerSay:'假人发言',FakePlayerGlobal:'假人全局开关',Credit:'点券充值'};
     let serial=0,findSerial=0,inspectSerial=0,planSerial=0,onlineTimer=null,onlinePolling=false;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
@@ -96,6 +98,9 @@ createApp({
       if(id==='activities')loadActivities();
       if(id==='audit')loadAudit(0);
       if(id==='fake')loadFakePlayers();
+      if(!charPages.includes(id)){detailError.value=''}
+      if(charPages.includes(id)&&!target.value&&roles.value.length){select(roles.value[0].characterId)}
+      else if(charPages.includes(id)&&!target.value&&ready.value&&!refreshing.value){refresh()}
       if(['items','home','points'].includes(id))inspect();
     }
     function select(id){
@@ -104,9 +109,11 @@ createApp({
       info.value='';error.value='';ins.value=null;chapter.value='';item.value=null;amount.value='';
       picked.value=null;reason.value='';plan.value={};resolved.value=[];preset.value='';planName.value='';points.value={sp:0,tp:0};
       if(page.value==='kit')newPlan();
+      if(!charPages.includes(page.value))page.value='home';
       inspect();
     }
     async function inspect(){
+      if(!charPages.includes(page.value))return;
       const ch=target.value,n=++inspectSerial;
       detailError.value='';picked.value=null;ins.value=null;loading.value=false;
       if(!ch||!ready.value)return;
@@ -134,15 +141,22 @@ createApp({
         historyRead();defaults.value=JSON.parse(localStorage.getItem('gm110:plans:'+s.sourceIdentity)||'[]');
         const [directory,active,quests]=await Promise.allSettled([api('characters'),api('online'),api('quest-chapters')]);
         if(n!==serial)return;
-        if(directory.status!=='fulfilled'||directory.value.status!=='Ready')throw Error(directory.reason?.message||s.storageError||'暂时无法读取角色列表');
         onlineKnown.value=active.value?.online===true;
         online.value=active.value?.players||[];chapters.value=quests.value?.enabled?quests.value.chapters:[];
-        roles.value=directory.value.characters.slice().sort((a,b)=>Number(onMap.value.has(b.characterId))-Number(onMap.value.has(a.characterId))||a.characterId-b.characterId);
-        if(target.value&&target.value.account===old?.account&&target.value.name===old?.name)await inspect();
-        else {selected.value=null; select(roles.value[0]?.characterId??null)}
+        if(directory.status==='fulfilled'&&directory.value.status==='Ready'){
+          roles.value=directory.value.characters.slice().sort((a,b)=>Number(onMap.value.has(b.characterId))-Number(onMap.value.has(a.characterId))||a.characterId-b.characterId);
+          if(charPages.includes(page.value)){
+            if(target.value&&target.value.account===old?.account&&target.value.name===old?.name)await inspect();
+            else {selected.value=null; select(roles.value[0]?.characterId??null)}
+          }
+        }else{
+          roles.value=[];
+          if(charPages.includes(page.value))throw Error(directory.reason?.message||s.storageError||'暂时无法读取角色列表');
+        }
         lastSync.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
         if(page.value==='give')lookup(0);
         if(page.value==='online'&&(!onlineKnown.value||!online.value.some(p=>p.characterId===noticeTarget.value)))noticeTarget.value=0;
+        if(page.value==='fake')await loadFakePlayers();
       }catch(e){
         status.value={};roles.value=[];online.value=[];ins.value=null;records.value=[];selected.value=null;
         fail('连接失败 · '+notice(e));
@@ -241,8 +255,25 @@ ${a.note}`))return;
       try{
         const data=await api('fake-players');
         fakePlayers.value=Array.isArray(data.players)?data.players:[];
+        fakeGlobalEnabled.value=data.enabled!==false;
       }catch(e){fail(e)}
       finally{fakeLoading.value=false}
+    }
+    async function toggleFakeGlobal(){
+      if(fakeGlobalBusy.value||fakeBusy.value||!ready.value)return;
+      const next=!fakeGlobalEnabled.value;
+      if(!window.confirm(`确认${next?'开启':'关闭'}在线假人全局开关？
+
+关闭后所有假人会立即从在线玩家画面中移除，并停止移动和自动聊天；配置和列表保留，重新开启后恢复显示。`))return;
+      fakeGlobalBusy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('fake-player/global',{enabled:next});
+        fakeGlobalEnabled.value=data.enabled!==false;
+        fakePlayers.value=Array.isArray(data.players)?data.players:fakePlayers.value;
+        tell(data.enabled!==false?'在线假人全局开关已开启：假人将重新出现在公共城镇。':'在线假人全局开关已关闭：所有假人已从画面移除并停止活动。');
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{fakeGlobalBusy.value=false}
     }
     function editFake(p){
       fakeEditing.value=true;
@@ -274,6 +305,7 @@ ${a.note}`))return;
       try{
         const data=await api('fake-player',payload);
         fakePlayers.value=data.players||[];
+        if(data.enabled!=null)fakeGlobalEnabled.value=data.enabled!==false;
         const saved=(data.players||[]).find(x=>x.name===name);
         tell(saved?`已保存假人 #${saved.id} ${saved.name}`:'已保存假人配置');
         if(saved){fakeForm.value=JSON.parse(JSON.stringify(saved));fakeEditing.value=true;fakeSayId.value=saved.id}
@@ -296,6 +328,7 @@ ${a.note}`))return;
     }
     async function sayFake(){
       if(fakeBusy.value||!ready.value)return;
+      if(!fakeGlobalEnabled.value){fail(Error('在线假人全局开关已关闭，无法发言'));return}
       const id=Number(fakeSayId.value)||0;
       const text=(fakeSayText.value||'').trim();
       if(!id||!text){fail(Error('请选择假人并输入要说的话'));return}
@@ -539,6 +572,6 @@ ${a.note}`))return;
       activities,activitiesLoading,activityFilter,activityBusy,hotActivities,shownActivities,loadActivities,toggleActivity,
       opsKind,contractType,contractDays,mailIds,forceDelete,wallet,contractTypes,
       audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl,
-      fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeEquipText,fakeAvatarText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
+      charPages,needsCharacter,fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeGlobalEnabled,fakeGlobalBusy,toggleFakeGlobal,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeEquipText,fakeAvatarText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
   }
 }).mount('#desk');

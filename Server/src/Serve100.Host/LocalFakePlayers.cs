@@ -82,7 +82,7 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     private sealed record SeenState(int Version, ushort X, ushort Y, int ChatVersion);
 
-    private sealed record PersistedFile(int SchemaVersion, FakePlayerDefinition[] Players);
+    private sealed record PersistedFile(int SchemaVersion, FakePlayerDefinition[] Players, bool Enabled = true);
 
     private readonly string _root;
     private readonly string _path;
@@ -100,6 +100,7 @@ public sealed class LocalFakePlayerService : BackgroundService
     private readonly Random _random = new();
     private int _version;
     private bool _loaded;
+    private bool _globalEnabled = true;
 
     public LocalFakePlayerService(string root, LocalPlayerConnections players, ILocalTownRoutes? towns = null,
         ILogger<LocalFakePlayerService>? log = null, Func<DateTimeOffset>? clock = null,
@@ -117,6 +118,18 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     public string ConfigPath => _path;
 
+    public bool GlobalEnabled
+    {
+        get
+        {
+            lock (_gate)
+            {
+                EnsureLoaded();
+                return _globalEnabled;
+            }
+        }
+    }
+
     public FakePlayerDefinition[] List()
     {
         lock (_gate)
@@ -128,7 +141,18 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     public LocalGmAdminReply GetReply()
     {
-        try { return new("Ok") { FakePlayers = List() }; }
+        try
+        {
+            lock (_gate)
+            {
+                EnsureLoaded();
+                return new("Ok")
+                {
+                    FakePlayers = _fakes.Values.OrderBy(row => row.Definition.Id).Select(row => row.Definition).ToArray(),
+                    FakePlayersEnabled = _globalEnabled
+                };
+            }
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
     }
@@ -139,9 +163,39 @@ public sealed class LocalFakePlayerService : BackgroundService
         try
         {
             var saved = Set(definition);
-            return new("Ok") { FakePlayers = List() };
+            return new("Ok") { FakePlayers = List(), FakePlayersEnabled = GlobalEnabled };
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ProtocolException)
+        { return new("Rejected", error.Message); }
+    }
+
+    public LocalGmAdminReply SetGlobalEnabledReply(bool? enabled)
+    {
+        if (enabled is null) return new("Rejected", "缺少假人全局开关状态");
+        try
+        {
+            bool value = enabled.Value;
+            bool changed;
+            lock (_gate)
+            {
+                EnsureLoaded();
+                bool previous = _globalEnabled;
+                changed = previous != value;
+                if (changed)
+                {
+                    _globalEnabled = value;
+                    try { Save(); }
+                    catch
+                    {
+                        _globalEnabled = previous;
+                        throw;
+                    }
+                }
+            }
+            if (changed) _log?.LogInformation("FakePlayerGlobalToggled Enabled={Enabled}", value);
+            return new("Ok") { FakePlayers = List(), FakePlayersEnabled = value };
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
     }
 
@@ -185,7 +239,7 @@ public sealed class LocalFakePlayerService : BackgroundService
         try
         {
             bool removed = Delete(id);
-            return removed ? new("Ok") { FakePlayers = List() } : new("Rejected", "假人不存在：" + id);
+            return removed ? new("Ok") { FakePlayers = List(), FakePlayersEnabled = GlobalEnabled } : new("Rejected", "假人不存在：" + id);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ProtocolException)
         { return new("Rejected", error.Message); }
@@ -209,7 +263,7 @@ public sealed class LocalFakePlayerService : BackgroundService
         if (message.Length == 0) return new("Rejected", "请输入假人要说的话");
         try
         {
-            byte[] body = Client110SocialPackets.ChatNotice(3, id, message);
+            if (!GlobalEnabled) return new("Rejected", "在线假人全局开关已关闭，无法发言");
             await _tickGate.WaitAsync(token);
             try
             {
@@ -219,7 +273,7 @@ public sealed class LocalFakePlayerService : BackgroundService
                 if (fake is null || !fake.Definition.Enabled) return new("Rejected", "假人不存在或未启用：" + id);
                 int sent = await DeliverChatAsync(fake.Definition.Id, message, token);
                 _log?.LogInformation("FakePlayerSaid {Id} {Name} Recipients={Sent}", id, fake.Definition.Name, sent);
-                return new("Ok") { SentCount = sent, FakePlayers = List() };
+                return new("Ok") { SentCount = sent, FakePlayers = List(), FakePlayersEnabled = GlobalEnabled };
             }
             finally { _tickGate.Release(); }
         }
@@ -255,8 +309,16 @@ public sealed class LocalFakePlayerService : BackgroundService
         lock (_gate)
         {
             EnsureLoaded();
-            foreach (var fake in _fakes.Values) Advance(fake, nowMs);
-            fakes = _fakes.Values.OrderBy(row => row.Definition.Id).ToList();
+            if (_globalEnabled)
+            {
+                foreach (var fake in _fakes.Values) Advance(fake, nowMs);
+                fakes = _fakes.Values.OrderBy(row => row.Definition.Id).ToList();
+            }
+            else
+            {
+                // 全局关闭时保留配置和内存状态，但停止移动/聊天，并让下方对账逻辑向已投影玩家发送 N6。
+                fakes = [];
+            }
         }
         var viewers = _players.CurrentPlayers().Where(IsEligibleViewer).ToArray();
         var active = viewers.Select(view => view.Identity.Session.Id).ToHashSet();
@@ -658,7 +720,10 @@ public sealed class LocalFakePlayerService : BackgroundService
         try
         {
             var persisted = JsonSerializer.Deserialize<PersistedFile>(File.ReadAllText(_path, Encoding.UTF8), FileJson);
-            if (persisted?.Players is null) return;
+            if (persisted is null) return;
+            // 旧版配置文件没有 Enabled 字段时默认全局开启，保持向后兼容。
+            _globalEnabled = persisted.Enabled;
+            if (persisted.Players is null) return;
             long nowMs = _clock().ToUnixTimeMilliseconds();
             foreach (var row in persisted.Players)
             {
@@ -686,7 +751,7 @@ public sealed class LocalFakePlayerService : BackgroundService
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         string temp = _path + ".tmp";
-        var file = new PersistedFile(1, _fakes.Values.OrderBy(row => row.Definition.Id).Select(row => row.Definition).ToArray());
+        var file = new PersistedFile(1, _fakes.Values.OrderBy(row => row.Definition.Id).Select(row => row.Definition).ToArray(), _globalEnabled);
         File.WriteAllText(temp, JsonSerializer.Serialize(file, FileJson), new UTF8Encoding(false));
         File.Move(temp, _path, overwrite: true);
     }

@@ -28,6 +28,7 @@ public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
 public sealed record GmWebActivityRequest(int EventId, bool? Enabled, Guid RequestId);
 public sealed record GmWebFakeSayRequest(ushort CharacterId, string? Text);
+public sealed record GmWebFakeGlobalRequest(bool? Enabled);
 
 public static partial class GmWebCommand
 {
@@ -312,8 +313,27 @@ public static partial class GmWebCommand
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var reply = await storage.CallAdminAsync(new("fake-players"), timeout.Token);
             return reply.Status == "Ok"
-                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [], enabled = reply.FakePlayersEnabled ?? true })
                 : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人列表读取失败" }, statusCode: 409);
+        });
+
+        app.MapPost("/api/s9a1/fake-player/global", async (GmWebFakeGlobalRequest request, HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110) return Results.Json(new { error = "当前不是 110 级服务端模式，不支持在线假人" }, statusCode: 400);
+            if (request?.Enabled is not bool enabled) return Results.Json(new { error = "缺少假人全局开关状态", status = "Rejected" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("fake-players-enabled") { Enabled = enabled }, timeout.Token);
+            bool ok = reply.Status == "Ok";
+            bool nowEnabled = reply.FakePlayersEnabled ?? enabled;
+            audit.Append(new(DateTimeOffset.UtcNow, "FakePlayerGlobal", reply.Status, "GLOBAL", 0, "在线假人全局开关",
+                Guid.NewGuid().ToString("D"), ok ? $"在线假人全局开关：{(nowEnabled ? "开启" : "关闭")}" : (reply.Reason ?? reply.Status)));
+            return ok
+                ? Results.Json(new { success = true, status = reply.Status, enabled = nowEnabled, players = reply.FakePlayers ?? [] })
+                : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人全局开关保存失败" }, statusCode: 409);
         });
 
         app.MapPost("/api/s9a1/fake-player", async (FakePlayerDefinition? definition, HttpContext context) =>
@@ -331,7 +351,7 @@ public static partial class GmWebCommand
             audit.Append(new(DateTimeOffset.UtcNow, "FakePlayer", reply.Status, "GLOBAL", saved?.Id ?? 0, saved?.Name ?? definition.Name,
                 Guid.NewGuid().ToString("D"), ok ? $"保存假人 #{saved?.Id} {saved?.Name}（频道 {saved?.ChannelId}，{saved?.Town}/{saved?.Area}，{saved?.X},{saved?.Y}，启用={saved?.Enabled}）" : (reply.Reason ?? reply.Status)));
             return ok
-                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [], enabled = reply.FakePlayersEnabled ?? true })
                 : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人保存失败" }, statusCode: 409);
         });
 
@@ -350,7 +370,7 @@ public static partial class GmWebCommand
             audit.Append(new(DateTimeOffset.UtcNow, "FakePlayerDelete", reply.Status, "GLOBAL", request.CharacterId, $"假人 #{request.CharacterId}",
                 Guid.NewGuid().ToString("D"), ok ? $"删除假人 #{request.CharacterId}" : (reply.Reason ?? reply.Status)));
             return ok
-                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [], enabled = reply.FakePlayersEnabled ?? true })
                 : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人删除失败" }, statusCode: 409);
         });
 
