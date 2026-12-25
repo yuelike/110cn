@@ -27,6 +27,7 @@ public sealed record GmWebMaintenanceRequest(
 public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
 public sealed record GmWebActivityRequest(int EventId, bool? Enabled, Guid RequestId);
+public sealed record GmWebFakeSayRequest(ushort CharacterId, string? Text);
 
 public static partial class GmWebCommand
 {
@@ -299,6 +300,79 @@ public static partial class GmWebCommand
                 return Results.Json(new { success = true, status = reply.Status, changed = reply.Status == "Updated", activity = reply.Activity });
             int code = reply.Status == "Forbidden" ? 403 : reply.Status == "Rejected" ? 400 : 409;
             return Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "活动状态更新失败" }, statusCode: code);
+        });
+
+        app.MapGet("/api/s9a1/fake-players", async (HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110) return Results.Json(new { error = "当前不是 110 级服务端模式，不支持在线假人" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("fake-players"), timeout.Token);
+            return reply.Status == "Ok"
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人列表读取失败" }, statusCode: 409);
+        });
+
+        app.MapPost("/api/s9a1/fake-player", async (FakePlayerDefinition? definition, HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110) return Results.Json(new { error = "当前不是 110 级服务端模式，不支持在线假人" }, statusCode: 400);
+            if (definition is null) return Results.Json(new { error = "缺少假人配置", status = "Rejected" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("fake-player-set") { FakePlayer = definition }, timeout.Token);
+            bool ok = reply.Status == "Ok";
+            var saved = reply.FakePlayers?.FirstOrDefault(row => row.Name == definition.Name);
+            audit.Append(new(DateTimeOffset.UtcNow, "FakePlayer", reply.Status, "GLOBAL", saved?.Id ?? 0, saved?.Name ?? definition.Name,
+                Guid.NewGuid().ToString("D"), ok ? $"保存假人 #{saved?.Id} {saved?.Name}（频道 {saved?.ChannelId}，{saved?.Town}/{saved?.Area}，{saved?.X},{saved?.Y}，启用={saved?.Enabled}）" : (reply.Reason ?? reply.Status)));
+            return ok
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人保存失败" }, statusCode: 409);
+        });
+
+        app.MapPost("/api/s9a1/fake-player/delete", async (GmWebKickRequest request, HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110) return Results.Json(new { error = "当前不是 110 级服务端模式，不支持在线假人" }, statusCode: 400);
+            if (request is null || request.CharacterId is < LocalFakePlayerService.FirstId or > LocalFakePlayerService.LastId)
+                return Results.Json(new { error = "假人编号无效", status = "Rejected" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("fake-player-delete") { CharacterId = request.CharacterId }, timeout.Token);
+            bool ok = reply.Status == "Ok";
+            audit.Append(new(DateTimeOffset.UtcNow, "FakePlayerDelete", reply.Status, "GLOBAL", request.CharacterId, $"假人 #{request.CharacterId}",
+                Guid.NewGuid().ToString("D"), ok ? $"删除假人 #{request.CharacterId}" : (reply.Reason ?? reply.Status)));
+            return ok
+                ? Results.Json(new { success = true, status = reply.Status, players = reply.FakePlayers ?? [] })
+                : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人删除失败" }, statusCode: 409);
+        });
+
+        app.MapPost("/api/s9a1/fake-player/say", async (GmWebFakeSayRequest request, HttpContext context) =>
+        {
+            if (storage is null) return DatabaseUnavailable();
+            if (!client110) return Results.Json(new { error = "当前不是 110 级服务端模式，不支持在线假人" }, statusCode: 400);
+            if (request is null || request.CharacterId is < LocalFakePlayerService.FirstId or > LocalFakePlayerService.LastId)
+                return Results.Json(new { error = "假人编号无效", status = "Rejected" }, statusCode: 400);
+            string text = (request.Text ?? "").Trim();
+            if (text.Length == 0) return Results.Json(new { error = "请输入假人要说的话", status = "Rejected" }, statusCode: 400);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var reply = await storage.CallAdminAsync(new("fake-player-say") { CharacterId = request.CharacterId, Text = text }, timeout.Token);
+            bool ok = reply.Status == "Ok";
+            audit.Append(new(DateTimeOffset.UtcNow, "FakePlayerSay", reply.Status, "GLOBAL", request.CharacterId, $"假人 #{request.CharacterId}",
+                Guid.NewGuid().ToString("D"), ok ? $"假人发送聊天（送达 {reply.SentCount} 人）" : (reply.Reason ?? reply.Status), text));
+            return ok
+                ? Results.Json(new { success = true, status = reply.Status, sentCount = reply.SentCount })
+                : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? "假人发言失败" }, statusCode: 409);
         });
 
         app.MapGet("/api/s9a1/audit", (HttpRequest request) =>

@@ -28,6 +28,8 @@ public sealed record LocalGmAdminRequest(string Op)
     public bool? Enabled { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? RequestId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FakePlayerDefinition? FakePlayer { get; init; }
 }
 
 public sealed record LocalGmOnlinePlayerInfo(
@@ -149,6 +151,8 @@ public sealed record LocalGmAdminReply(string Status, string? Reason = null)
     public LocalGmActivityInfo[]? Activities { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmActivityInfo? Activity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FakePlayerDefinition[]? FakePlayers { get; init; }
 }
 
 public sealed record LocalGmActivityInfo(
@@ -204,6 +208,10 @@ public sealed partial class LocalGmOperatorService
             "maintenance" => await ExecuteMaintenanceAsync(request, token),
             "activities" => GetActivitiesReply(),
             "activity" => SetActivityEnabled(request),
+            "fake-players" => _fakePlayers?.GetReply() ?? new("Rejected", "当前运行模式未启用在线假人"),
+            "fake-player-set" => _fakePlayers?.SetReply(request.FakePlayer) ?? new("Rejected", "当前运行模式未启用在线假人"),
+            "fake-player-delete" => _fakePlayers?.DeleteReply(request.CharacterId) ?? new("Rejected", "当前运行模式未启用在线假人"),
+            "fake-player-say" => _fakePlayers is null ? new("Rejected", "当前运行模式未启用在线假人") : await _fakePlayers.SayReplyAsync(request.CharacterId, request.Text, token),
             _ => new("Rejected", "未知的管理命令：" + request.Op)
         };
     }

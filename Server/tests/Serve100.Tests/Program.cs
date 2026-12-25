@@ -73,6 +73,7 @@ internal static class Program
         .Concat(Group(nameof(Client110HostM3Tests),Client110HostM3Tests.Cases()))
         .Concat(Group(nameof(Client110HostM4Tests),Client110HostM4Tests.Cases()))
         .Concat(Group(nameof(Client110HostM5Tests),Client110HostM5Tests.Cases()))
+        .Concat(Group(nameof(FakePlayerTests),FakePlayerTests.Cases()))
         .Concat(Group(nameof(Client110Wave5CodecTests),Client110Wave5CodecTests.Cases()))
         .Concat(Group(nameof(Client110HostM6Tests),Client110HostM6Tests.Cases(suite == "full")))
         .Concat(Group(nameof(Client110HostM7Tests),Client110HostM7Tests.Cases()))

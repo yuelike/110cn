@@ -1,0 +1,576 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Serve100.Game;
+using Serve100.Protocol;
+
+namespace Serve100.Host;
+
+/// <summary>
+/// One configurable synthetic town actor. Fake players have no account, assets or save row;
+/// they only produce native 110CN town projections (N2 Mode0 + N23, N22 movement and N12 chat).
+/// IDs are reserved in 60000..60999 so they can never collide with ordinary character IDs.
+/// </summary>
+public sealed record FakePlayerDefinition
+{
+    public ushort Id { get; init; }
+    public string Name { get; init; } = "";
+    public byte Job { get; init; } = 0;
+    public byte Level { get; init; } = 110;
+    public byte GrowType { get; init; } = 0x33;
+    public int ChannelId { get; init; } = LocalChannelCatalog.TownId;
+    public ushort Town { get; init; } = 38;
+    public ushort Area { get; init; } = 0;
+    public ushort X { get; init; } = 520;
+    public ushort Y { get; init; } = 230;
+    public byte Direction { get; init; } = 5;
+    public bool Enabled { get; init; } = true;
+    public bool MoveEnabled { get; init; } = true;
+    public ushort MoveRadius { get; init; } = 120;
+    public ushort MoveSpeed { get; init; } = 100;
+    public int MoveIntervalMs { get; init; } = 400;
+    public bool ChatEnabled { get; init; } = true;
+    public string[] ChatMessages { get; init; } = [];
+    public int ChatIntervalMs { get; init; } = 15000;
+}
+
+/// <summary>
+/// Owns the in-memory runtime state of configured fake town actors and reconciles them to real
+/// online connections. It never creates GameSession, accounts, assets or database rows. Real
+/// player state is read from the existing LocalPlayerConnections directory and all outbound
+/// frames use each connection's authenticated projection queue.
+/// </summary>
+public sealed class LocalFakePlayerService : BackgroundService
+{
+    public const ushort FirstId = 60000;
+    public const ushort LastId = 60999;
+    public const int MaximumPlayers = 64;
+    public const int MaximumMessages = 32;
+    private static readonly byte[] ActorStats = LocalEntryPackets.Stats(new LocalStatsView(
+        HpMax: 1000, MpMax: 800, Strength: 50, Vitality: 40, Intelligence: 35, Spirit: 30,
+        FireResistance: 0, WaterResistance: 0, DarkResistance: 0, LightResistance: 0,
+        InventoryLimit: 50000, HpRegenSpeed: 10, MpRegenSpeed: 10, MoveSpeed: 100,
+        AttackSpeed: 100, CastSpeed: 100, HitRecovery: 500, JumpPower: 100, Weight: 1000));
+    private static readonly JsonSerializerOptions FileJson = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private sealed class RuntimeFake
+    {
+        public required FakePlayerDefinition Definition { get; init; }
+        public required int Version { get; init; }
+        public ushort CurrentX { get; set; }
+        public ushort CurrentY { get; set; }
+        public ushort TargetX { get; set; }
+        public ushort TargetY { get; set; }
+        public bool HasTarget { get; set; }
+        public byte LastGrid { get; set; } = 5;
+        public long NextMoveAtMs { get; set; }
+        public long NextChatAtMs { get; set; }
+        public int ChatIndex { get; set; }
+        public int ChatVersion { get; set; }
+        public string? LastMessage { get; set; }
+    }
+
+    private sealed record SeenState(int Version, ushort X, ushort Y, int ChatVersion);
+
+    private sealed record PersistedFile(int SchemaVersion, FakePlayerDefinition[] Players);
+
+    private readonly string _root;
+    private readonly string _path;
+    private readonly LocalPlayerConnections _players;
+    private readonly ILocalTownRoutes? _towns;
+    private readonly ILogger<LocalFakePlayerService>? _log;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly object _gate = new();
+    private readonly SemaphoreSlim _tickGate = new(1, 1);
+    private readonly Dictionary<ushort, RuntimeFake> _fakes = [];
+    private readonly Dictionary<Guid, Dictionary<ushort, SeenState>> _seen = [];
+    private readonly Dictionary<Guid, string> _seenScene = [];
+    private readonly Random _random = new();
+    private int _version;
+    private bool _loaded;
+
+    public LocalFakePlayerService(string root, LocalPlayerConnections players, ILocalTownRoutes? towns = null,
+        ILogger<LocalFakePlayerService>? log = null, Func<DateTimeOffset>? clock = null)
+    {
+        _root = Path.GetFullPath(root);
+        _path = Path.Combine(_root, "runtime", "fake-players.json");
+        _players = players;
+        _towns = towns;
+        _log = log;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    public string ConfigPath => _path;
+
+    public FakePlayerDefinition[] List()
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            return _fakes.Values.OrderBy(row => row.Definition.Id).Select(row => row.Definition).ToArray();
+        }
+    }
+
+    public LocalGmAdminReply GetReply()
+    {
+        try { return new("Ok") { FakePlayers = List() }; }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        { return new("Rejected", error.Message); }
+    }
+
+    public LocalGmAdminReply SetReply(FakePlayerDefinition? definition)
+    {
+        if (definition is null) return new("Rejected", "缺少假人配置");
+        try
+        {
+            var saved = Set(definition);
+            return new("Ok") { FakePlayers = List() };
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+        { return new("Rejected", error.Message); }
+    }
+
+    public FakePlayerDefinition Set(FakePlayerDefinition input)
+    {
+        if (input is null) throw new InvalidDataException("缺少假人配置");
+        lock (_gate)
+        {
+            EnsureLoaded();
+            var normalized = Normalize(input, out ushort id);
+            if (!_fakes.ContainsKey(id) && _fakes.Count >= MaximumPlayers)
+                throw new InvalidDataException($"最多只能配置 {MaximumPlayers} 个假人");
+            if (id == 0)
+            {
+                for (ushort candidate = FirstId; candidate <= LastId; candidate++)
+                {
+                    if (_fakes.ContainsKey(candidate)) continue;
+                    if (_players.CurrentPlayers().Any(view => view.Identity.Uid == candidate)) continue;
+                    id = candidate;
+                    break;
+                }
+                if (id == 0) throw new InvalidDataException("假人编号已用完（60000–60999）");
+            }
+            normalized = normalized with { Id = id };
+            Validate(normalized);
+            if (_fakes.Values.Any(row => row.Definition.Id != id && string.Equals(row.Definition.Name, normalized.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("已存在同名假人：" + normalized.Name);
+            if (_players.CurrentPlayers().Any(view => view.Identity.Uid == normalized.Id))
+                throw new InvalidDataException("假人编号与当前在线真实角色冲突：" + normalized.Id);
+            long nowMs = _clock().ToUnixTimeMilliseconds();
+            _fakes[id] = CreateRuntime(normalized, nowMs);
+            Save();
+            _log?.LogInformation("FakePlayerSaved {Id} {Name} {Channel} {Town}/{Area} {X},{Y} Enabled={Enabled}",
+                id, normalized.Name, normalized.ChannelId, normalized.Town, normalized.Area, normalized.X, normalized.Y, normalized.Enabled);
+            return normalized;
+        }
+    }
+
+    public LocalGmAdminReply DeleteReply(ushort id)
+    {
+        try
+        {
+            bool removed = Delete(id);
+            return removed ? new("Ok") { FakePlayers = List() } : new("Rejected", "假人不存在：" + id);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        { return new("Rejected", error.Message); }
+    }
+
+    public bool Delete(ushort id)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            if (!_fakes.Remove(id)) return false;
+            Save();
+            _log?.LogInformation("FakePlayerDeleted {Id}", id);
+            return true;
+        }
+    }
+
+    public async Task<LocalGmAdminReply> SayReplyAsync(ushort id, string? text, CancellationToken token)
+    {
+        string message = (text ?? "").Trim();
+        if (message.Length == 0) return new("Rejected", "请输入假人要说的话");
+        try
+        {
+            byte[] body = Client110SocialPackets.ChatNotice(3, id, message);
+            await _tickGate.WaitAsync(token);
+            try
+            {
+                await TickCoreAsync(token);
+                RuntimeFake? fake;
+                lock (_gate) _fakes.TryGetValue(id, out fake);
+                if (fake is null || !fake.Definition.Enabled) return new("Rejected", "假人不存在或未启用：" + id);
+                int sent = await DeliverChatAsync(fake.Definition.Id, message, token);
+                _log?.LogInformation("FakePlayerSaid {Id} {Name} Recipients={Sent}", id, fake.Definition.Name, sent);
+                return new("Ok") { SentCount = sent, FakePlayers = List() };
+            }
+            finally { _tickGate.Release(); }
+        }
+        catch (ProtocolException error) { return new("Rejected", error.Message); }
+        catch (Exception error) when (error is OperationCanceledException or IOException or InvalidDataException)
+        { return new("Rejected", error.Message); }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(100, stoppingToken); } catch (OperationCanceledException) { return; }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { await TickAsync(stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception error) { _log?.LogWarning(error, "FakePlayerTickFailed"); }
+            try { await Task.Delay(100, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    public async Task TickAsync(CancellationToken token = default)
+    {
+        await _tickGate.WaitAsync(token);
+        try { await TickCoreAsync(token); }
+        finally { _tickGate.Release(); }
+    }
+
+    private async Task TickCoreAsync(CancellationToken token)
+    {
+        long nowMs = _clock().ToUnixTimeMilliseconds();
+        List<RuntimeFake> fakes;
+        lock (_gate)
+        {
+            EnsureLoaded();
+            foreach (var fake in _fakes.Values) Advance(fake, nowMs);
+            fakes = _fakes.Values.OrderBy(row => row.Definition.Id).ToList();
+        }
+        var viewers = _players.CurrentPlayers().Where(IsEligibleViewer).ToArray();
+        var active = viewers.Select(view => view.Identity.Session.Id).ToHashSet();
+        foreach (var session in _seen.Keys.Where(key => !active.Contains(key)).ToArray())
+        {
+            _seen.Remove(session);
+            _seenScene.Remove(session);
+        }
+        foreach (var viewer in viewers)
+        {
+            token.ThrowIfCancellationRequested();
+            var session = viewer.Identity.Session.Id;
+            if (!_seen.TryGetValue(session, out var seen))
+            {
+                seen = [];
+                _seen[session] = seen;
+            }
+            string sceneKey = $"{viewer.Identity.ChannelId}:{viewer.Account.Selected!.Town}:{viewer.Account.Selected.Area}";
+            if (!_seenScene.TryGetValue(session, out var priorScene) || priorScene != sceneKey)
+            {
+                // The client clears its scene actor table on a town/area/channel switch.
+                seen.Clear();
+                _seenScene[session] = sceneKey;
+            }
+            // Remove actors that were disabled, deleted, re-created or moved to another scene.
+            foreach (ushort id in seen.Keys.ToArray())
+            {
+                var fake = fakes.FirstOrDefault(row => row.Definition.Id == id);
+                bool keep = fake is not null && fake.Definition.Enabled && Matches(viewer, fake.Definition)
+                    && seen[id].Version == fake.Version;
+                if (keep) continue;
+                byte[] remove = Frame(6, LocalSocialPresencePackets.Remove(id));
+                if (await TrySendAsync(viewer, remove, () => _players.IsCurrent(viewer.Identity), token))
+                    seen.Remove(id);
+            }
+            foreach (var fake in fakes)
+            {
+                var definition = fake.Definition;
+                if (!definition.Enabled || !Matches(viewer, definition)) continue;
+                if (!seen.TryGetValue(definition.Id, out var state))
+                {
+                    bool entered = true;
+                    foreach (byte[] frame in EntryFrames(viewer, definition, fake))
+                    {
+                        if (await TrySendAsync(viewer, frame, () => _players.IsCurrent(viewer.Identity), token)) continue;
+                        entered = false;
+                        break;
+                    }
+                    if (entered) seen[definition.Id] = new(fake.Version, fake.CurrentX, fake.CurrentY, fake.ChatVersion);
+                    continue;
+                }
+                if (state.X != fake.CurrentX || state.Y != fake.CurrentY)
+                {
+                    byte[] move = Frame(LocalEntryPackets.PositionOpcode,
+                        LocalEntryPackets.Position(definition.Id, fake.CurrentX, fake.CurrentY, fake.LastGrid, definition.MoveSpeed));
+                    if (await TrySendAsync(viewer, move, () => _players.IsCurrent(viewer.Identity), token))
+                        seen[definition.Id] = state with { X = fake.CurrentX, Y = fake.CurrentY };
+                }
+                if (fake.ChatVersion > state.ChatVersion && fake.LastMessage is { } message)
+                {
+                    byte[] chat = Frame(Client110SocialPackets.ChatNoticeOpcode,
+                        Client110SocialPackets.ChatNotice(3, definition.Id, message));
+                    if (await TrySendAsync(viewer, chat, () => _players.IsCurrent(viewer.Identity), token))
+                        seen[definition.Id] = state with { ChatVersion = fake.ChatVersion };
+                }
+            }
+        }
+    }
+
+    private async Task<int> DeliverChatAsync(ushort id, string message, CancellationToken token)
+    {
+        byte[] frame = Frame(Client110SocialPackets.ChatNoticeOpcode, Client110SocialPackets.ChatNotice(3, id, message));
+        int sent = 0;
+        foreach (var viewer in _players.CurrentPlayers().Where(IsEligibleViewer))
+        {
+            if (!_seen.TryGetValue(viewer.Identity.Session.Id, out var seen) || !seen.ContainsKey(id)) continue;
+            if (await TrySendAsync(viewer, frame, () => _players.IsCurrent(viewer.Identity), token)) sent++;
+        }
+        return sent;
+    }
+
+    private List<byte[]> EntryFrames(LocalPlayerConnectionView viewer, FakePlayerDefinition definition, RuntimeFake fake)
+    {
+        var view = BuildView(definition, (byte)viewer.Identity.ChannelId, fake.CurrentX, fake.CurrentY);
+        return
+        [
+            Frame(LocalEntryPackets.RosterOpcode, Client110EntryPackets.Mode0(view)),
+            Frame(LocalEntryPackets.AreaOpcode, Client110EntryPackets.Area(view))
+        ];
+    }
+
+    private static LocalCharacterView BuildView(FakePlayerDefinition definition, byte channel, ushort x, ushort y)
+        => new(definition.Id, definition.Name, definition.Job, definition.Level, definition.GrowType,
+            Created: 1700000000u, Stats: ActorStats, TutorialDone: true,
+            Town: checked((byte)definition.Town), Area: checked((byte)definition.Area),
+            X: x, Y: y, Direction: definition.Direction, AreaState: 3,
+            Experience: 0, FatigueUsed: 0, FatigueLimit: 156, Weapon: null)
+        {
+            ServerGroup = (byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
+            Channel = channel
+        };
+
+    private static bool IsEligibleViewer(LocalPlayerConnectionView view)
+    {
+        if (!view.Snapshot.Active || view.Account.Phase != LocalEntryPhase.TownReady
+            || view.Account.Selected is not { } selected
+            || !LocalEntryRules.Owns(view.Account, view.Identity.Session.Id)
+            || !LocalChannelCatalog.IsTownChannel(view.Identity.ChannelId)
+            || view.Channel.Kind != LocalChannelKind.Town || !view.Channel.Ready
+            || view.Snapshot.Get<LocalDungeonState>() is { Phase: not LocalDungeonPhase.Idle }
+            || view.Snapshot.Get<LocalTownRecovery>() is { } recovery && recovery.Current(view.Account)
+            || LocalTownVisibility.PrivateRoom(selected.Town, selected.Area))
+            return false;
+        return true;
+    }
+
+    private static bool Matches(LocalPlayerConnectionView viewer, FakePlayerDefinition definition)
+        => definition.ChannelId == viewer.Identity.ChannelId
+            && viewer.Account.Selected is { } selected
+            && definition.Town == selected.Town && definition.Area == selected.Area;
+
+    private static byte[] Frame(ushort opcode, byte[] body)
+        => PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, opcode, 0, body);
+
+    private async Task<bool> TrySendAsync(LocalPlayerConnectionView viewer, byte[] frame, Func<bool> guard, CancellationToken token)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(750));
+            await _players.SendCompletedAsync(viewer.Identity, frame, guard, timeout.Token);
+            return true;
+        }
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    private void Advance(RuntimeFake fake, long nowMs)
+    {
+        var definition = fake.Definition;
+        if (!definition.Enabled) return;
+        if (definition.MoveEnabled && definition.MoveRadius > 0)
+        {
+            if (fake.NextMoveAtMs == 0) fake.NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs);
+            if (nowMs >= fake.NextMoveAtMs)
+            {
+                if (!fake.HasTarget)
+                {
+                    ChooseTarget(fake);
+                }
+                int dx = fake.TargetX - fake.CurrentX, dy = fake.TargetY - fake.CurrentY;
+                double distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+                if (distance < 1.0)
+                {
+                    fake.HasTarget = false;
+                    ChooseTarget(fake);
+                    dx = fake.TargetX - fake.CurrentX;
+                    dy = fake.TargetY - fake.CurrentY;
+                    distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+                }
+                int step = Math.Max(1, (int)((long)Math.Max(10, (int)definition.MoveSpeed) * Math.Max(100, definition.MoveIntervalMs) / 1000));
+                int moveX = distance <= step ? dx : (int)Math.Round(dx * step / distance);
+                int moveY = distance <= step ? dy : (int)Math.Round(dy * step / distance);
+                if (moveX == 0 && moveY == 0)
+                {
+                    moveX = Math.Sign(dx) * Math.Min(step, Math.Abs(dx));
+                    moveY = Math.Sign(dy) * Math.Min(step, Math.Abs(dy));
+                }
+                ushort nextX = (ushort)Math.Clamp(fake.CurrentX + moveX, 1, short.MaxValue);
+                ushort nextY = (ushort)Math.Clamp(fake.CurrentY + moveY, 1, short.MaxValue);
+                if (nextX == fake.CurrentX && nextY == fake.CurrentY)
+                {
+                    fake.HasTarget = false;
+                    ChooseTarget(fake);
+                }
+                else
+                {
+                    byte grid = GridFromDelta(nextX - fake.CurrentX, nextY - fake.CurrentY);
+                    fake.CurrentX = nextX;
+                    fake.CurrentY = nextY;
+                    fake.LastGrid = grid;
+                    if (nextX == fake.TargetX && nextY == fake.TargetY) fake.HasTarget = false;
+                }
+                fake.NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs);
+            }
+        }
+        if (definition.ChatEnabled && definition.ChatMessages is { Length: > 0 } messages)
+        {
+            if (fake.NextChatAtMs == 0) fake.NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs);
+            if (nowMs >= fake.NextChatAtMs)
+            {
+                string message = messages[fake.ChatIndex++ % messages.Length];
+                fake.LastMessage = message;
+                fake.ChatVersion++;
+                fake.NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs);
+            }
+        }
+    }
+
+    private void ChooseTarget(RuntimeFake fake)
+    {
+        var definition = fake.Definition;
+        int radius = definition.MoveRadius;
+        int centerX = definition.X, centerY = definition.Y;
+        int minX = Math.Max(1, centerX - radius), maxX = Math.Min(short.MaxValue, centerX + radius);
+        int minY = Math.Max(1, centerY - radius), maxY = Math.Min(short.MaxValue, centerY + radius);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            int x = _random.Next(minX, maxX + 1), y = _random.Next(minY, maxY + 1);
+            if (Math.Abs(x - fake.CurrentX) + Math.Abs(y - fake.CurrentY) < Math.Max(8, radius / 3)) continue;
+            fake.TargetX = (ushort)x;
+            fake.TargetY = (ushort)y;
+            fake.HasTarget = true;
+            return;
+        }
+        fake.TargetX = (ushort)(minX + maxX) / 2 == fake.CurrentX ? (ushort)Math.Min(maxX, fake.CurrentX + Math.Max(1, radius)) : (ushort)centerX;
+        fake.TargetY = (ushort)centerY;
+        fake.HasTarget = true;
+    }
+
+    private static byte GridFromDelta(int dx, int dy)
+    {
+        if (dx == 0 && dy == 0) return 5;
+        bool right = dx > 0, down = dy > 0;
+        if (dx == 0) return down ? (byte)2 : (byte)8;
+        if (dy == 0) return right ? (byte)6 : (byte)4;
+        return down ? (right ? (byte)3 : (byte)1) : (right ? (byte)9 : (byte)7);
+    }
+
+    private RuntimeFake CreateRuntime(FakePlayerDefinition definition, long nowMs) => new()
+    {
+        Definition = definition,
+        Version = ++_version,
+        CurrentX = definition.X,
+        CurrentY = definition.Y,
+        NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs),
+        NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs)
+    };
+
+    private FakePlayerDefinition Normalize(FakePlayerDefinition input, out ushort id)
+    {
+        id = input.Id;
+        string name = (input.Name ?? "").Trim();
+        var messages = (input.ChatMessages ?? []).Select(row => (row ?? "").Trim()).Where(row => row.Length > 0).ToArray();
+        if (messages.Length > MaximumMessages) throw new InvalidDataException($"每个假人最多配置 {MaximumMessages} 条聊天语句");
+        if (messages.Any(row => row.Length >= 256 || row.Any(char.IsControl))) throw new InvalidDataException("假人聊天语句过长或包含控制字符");
+        if (input.Town is 0 or > byte.MaxValue || input.Area > byte.MaxValue) throw new InvalidDataException("假人城镇/区域超出 110CN 城镇投影范围");
+        if (input.Town == 38 && input.Area == 1) throw new InvalidDataException("赛丽亚房间(38/1)是私人房间，假人只能配置在公共城镇区域");
+        if (input.Job > 16) throw new InvalidDataException("假人职业须为 0–16");
+        if (input.Level is < 1 or > 110) throw new InvalidDataException("假人等级须为 1–110");
+        if (input.GrowType > 0x35 || (input.GrowType & 15) > 5) throw new InvalidDataException("假人觉醒阶段/分支无效");
+        if (!LocalChannelCatalog.IsTownChannel(input.ChannelId)) throw new InvalidDataException("假人只支持普通城镇频道（11–19、36）");
+        if (input.Direction > 7) throw new InvalidDataException("假人朝向须为 0–7");
+        if (input.X == 0 || input.Y == 0 || input.X > short.MaxValue || input.Y > short.MaxValue) throw new InvalidDataException("假人坐标须为 1–32767");
+        if (input.MoveRadius > 2000) throw new InvalidDataException("假人移动半径须为 0–2000");
+        if (input.MoveSpeed is < 10 or > 500) throw new InvalidDataException("假人移动速度须为 10–500");
+        if (input.MoveIntervalMs is < 100 or > 10000) throw new InvalidDataException("假人移动间隔须为 100–10000 毫秒");
+        if (input.ChatIntervalMs is < 1000 or > 3600000) throw new InvalidDataException("假人聊天间隔须为 1000–3600000 毫秒");
+        return input with
+        {
+            Id = id,
+            Name = name,
+            ChatMessages = messages
+        };
+    }
+
+    private void Validate(FakePlayerDefinition definition)
+    {
+        if (definition.Id is < FirstId or > LastId) throw new InvalidDataException($"假人编号须为 {FirstId}–{LastId}");
+        if (string.IsNullOrEmpty(definition.Name)) throw new InvalidDataException("请填写假人名字");
+        try { LocalEntryPackets.EncodeCharacterName(definition.Name); }
+        catch (ProtocolException error) { throw new InvalidDataException("假人名字无效：" + error.Message); }
+        if (_towns is not null && !_towns.AllowsPosition(definition.Town, definition.Area, definition.Level, definition.X, definition.Y))
+            throw new InvalidDataException("当前资源不允许该假人位置（城镇/区域/等级/坐标不可用）");
+        foreach (string message in definition.ChatMessages)
+        {
+            try { Client110SocialPackets.ChatNotice(3, definition.Id, message); }
+            catch (ProtocolException error) { throw new InvalidDataException("假人聊天语句无效：" + error.Message); }
+        }
+        // Mode0 encodes the actor immediately so invalid field combinations fail at configuration time.
+        _ = Client110EntryPackets.Mode0(BuildView(definition, checked((byte)definition.ChannelId), definition.X, definition.Y));
+    }
+
+    private void EnsureLoaded()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        if (!File.Exists(_path)) return;
+        try
+        {
+            var persisted = JsonSerializer.Deserialize<PersistedFile>(File.ReadAllText(_path, Encoding.UTF8), FileJson);
+            if (persisted?.Players is null) return;
+            long nowMs = _clock().ToUnixTimeMilliseconds();
+            foreach (var row in persisted.Players)
+            {
+                try
+                {
+                    var normalized = Normalize(row, out ushort id);
+                    normalized = normalized with { Id = id };
+                    Validate(normalized);
+                    if (id is < FirstId or > LastId || _fakes.ContainsKey(id) || _fakes.Count >= MaximumPlayers) continue;
+                    _fakes[id] = CreateRuntime(normalized, nowMs);
+                }
+                catch (Exception error) when (error is InvalidDataException or ProtocolException)
+                {
+                    _log?.LogWarning("FakePlayerConfigEntryIgnored {Name}: {Reason}", row?.Name, error.Message);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+        {
+            _log?.LogWarning(error, "FakePlayerConfigLoadFailed");
+        }
+    }
+
+    private void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        string temp = _path + ".tmp";
+        var file = new PersistedFile(1, _fakes.Values.OrderBy(row => row.Definition.Id).Select(row => row.Definition).ToArray());
+        File.WriteAllText(temp, JsonSerializer.Serialize(file, FileJson), new UTF8Encoding(false));
+        File.Move(temp, _path, overwrite: true);
+    }
+}

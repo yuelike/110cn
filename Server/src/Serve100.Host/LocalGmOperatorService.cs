@@ -29,10 +29,12 @@ public sealed partial class LocalGmOperatorService(string root,LocalGmPolicy pol
     Func<Guid,RouteContext?>? findOnlineContext=null, ILocalQuestCatalog? quests=null,
     bool unlockSpecialChannelQuests=false, LocalPlayerConnections? connections=null,
     ILocalClient110GrowthCatalog? growth110=null,
-    Client110FestivalCatalog? festivalCatalog=null) : BackgroundService
+    Client110FestivalCatalog? festivalCatalog=null,
+    LocalFakePlayerService? fakePlayers=null) : BackgroundService
 {
     private readonly ILocalGmOfflineGrantStore? offlineStore = offline;
     private readonly LocalPlayerConnections? playerConnections = connections;
+    private readonly LocalFakePlayerService? _fakePlayers = fakePlayers;
     private const int MaximumRequestFrame = 512 * 1024;
     private const int MaximumResponseFrame = 2 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json=new(){MaxDepth=8,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow};

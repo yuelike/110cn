@@ -116,6 +116,59 @@
           </div>
         </section>
       </template>
+      <template v-else-if="page==='fake'">
+        <section>
+          <h3>在线假人 <small>{{fakePlayers.length}} 个 · 仅出现在公共城镇</small><button @click="loadFakePlayers" :disabled="fakeLoading||fakeBusy||!ready">{{fakeLoading?'读取中…':'刷新假人'}}</button></h3>
+          <p>假人只存在于服务端内存和 <code>runtime/fake-players.json</code> 配置中，不创建账号、存档或资产；启用后会在同频道同城镇区域的真实玩家客户端里显示为可移动、会说话的角色。保存后立即生效，重启保持。</p>
+          <div class="line wrap"><button class="primary" @click="newFake" :disabled="fakeBusy||!ready">新建假人</button></div>
+          <div class="scroll">
+            <div class="record" v-for="p of fakePlayers" :key="p.id">
+              <div class="line wrap"><b>{{p.name}} #{{p.id}}</b><span class="pill" :class="{green:p.enabled,red:!p.enabled}">{{p.enabled?'启用':'停用'}}</span><small>频道 {{p.channelId}} · {{p.town}}/{{p.area}} · ({{p.x}},{{p.y}}) · 移动{{p.moveEnabled?'开':'关'}} · 聊天{{p.chatEnabled?'开':'关'}}</small></div>
+              <div class="line end">
+                <button @click="editFake(p)" :disabled="fakeBusy||!ready">编辑</button>
+                <button @click="deleteFake(p)" :disabled="fakeBusy||!ready">删除</button>
+              </div>
+            </div>
+            <p class="empty" v-if="!fakePlayers.length">{{fakeLoading?'正在读取假人配置…':'还没有假人，点击新建假人'}}</p>
+          </div>
+        </section>
+        <div class="split" v-if="fakeEditing">
+          <section>
+            <h3>{{fakeForm.id?'编辑假人 #'+fakeForm.id:'新建假人'}}</h3>
+            <div class="fields">
+              <label>名字<input v-model="fakeForm.name" maxlength="15" placeholder="2–14 个汉字"></label>
+              <label>职业<select v-model.number="fakeForm.job"><option v-for="(n,i) of fakeJobs" :key="i" :value="i">{{n}}（{{i}}）</option></select></label>
+              <label>等级<input type="number" min="1" max="110" v-model.number="fakeForm.level"></label>
+              <label>觉醒 GrowType（0x33=三觉）<input v-model="fakeForm.growType" placeholder="0x33"></label>
+              <label>频道<select v-model.number="fakeForm.channelId"><option v-for="[id,n] of fakeChannels" :key="id" :value="id">{{id}} · {{n}}</option></select></label>
+              <label>城镇<input type="number" min="1" max="255" v-model.number="fakeForm.town"></label>
+              <label>区域<input type="number" min="0" max="255" v-model.number="fakeForm.area"></label>
+              <label>X<input type="number" min="1" max="32767" v-model.number="fakeForm.x"></label>
+              <label>Y<input type="number" min="1" max="32767" v-model.number="fakeForm.y"></label>
+              <label>朝向<input type="number" min="0" max="7" v-model.number="fakeForm.direction"></label>
+            </div>
+            <label class="line"><input type="checkbox" v-model="fakeForm.enabled">启用假人</label>
+            <label class="line"><input type="checkbox" v-model="fakeForm.moveEnabled">自动移动</label>
+            <div class="fields">
+              <label>移动半径<input type="number" min="0" max="2000" v-model.number="fakeForm.moveRadius"></label>
+              <label>移动速度<input type="number" min="10" max="500" v-model.number="fakeForm.moveSpeed"></label>
+              <label>移动间隔 ms<input type="number" min="100" max="10000" v-model.number="fakeForm.moveIntervalMs"></label>
+            </div>
+            <label class="line"><input type="checkbox" v-model="fakeForm.chatEnabled">自动说话</label>
+            <label>聊天语句（每行一条，最多 32 条）<textarea v-model="fakeMessagesText" rows="4" placeholder="例如：大家好，今天也一起刷图吧！"></textarea></label>
+            <label>聊天间隔 ms<input type="number" min="1000" max="3600000" v-model.number="fakeForm.chatIntervalMs"></label>
+            <button class="primary full" @click="saveFake" :disabled="!ready||fakeBusy">{{fakeBusy?'保存中…':'保存假人配置'}}</button>
+          </section>
+          <section>
+            <h3>让假人立即说话</h3>
+            <p>从已保存的假人中选择一个，向当前同频道、同城镇、同区域的在线玩家发送一条区域聊天。</p>
+            <label>假人<select v-model.number="fakeSayId"><option :value="0">请选择假人</option><option v-for="p of fakePlayers" :key="p.id" :value="p.id">{{p.name}} #{{p.id}}（{{p.enabled?'启用':'停用'}}）</option></select></label>
+            <label>说话内容<textarea v-model="fakeSayText" rows="3" maxlength="255" placeholder="输入假人要说的话"></textarea></label>
+            <button class="primary full" @click="sayFake" :disabled="!ready||fakeBusy||!fakeSayId||!fakeSayText.trim()">让假人说话</button>
+            <p class="warning">假人必须先保存并启用，且与在线玩家处于同一城镇区域；否则只会保存配置，不会送达任何人。</p>
+          </section>
+        </div>
+      </template>
       <template v-else-if="page==='audit'">
         <section>
           <h3>服务端审计 <small>共 {{fmt(audit.total)}} 条 · 第 {{Math.floor(auditOffset/auditLimit)+1}} / {{Math.max(1,Math.ceil(audit.total/auditLimit))}} 页</small></h3>

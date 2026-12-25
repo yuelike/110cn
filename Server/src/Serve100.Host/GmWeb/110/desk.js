@@ -13,6 +13,7 @@ const pages = [
   ['online','在线与公告','M4 5h16v12H4zM8 21h8M12 17v4M7 10h4M7 13h7'],
   ['activities','活动管理','M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 15h3M13 15h3'],
   ['audit','服务端审计','M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5'],
+  ['fake','在线假人','M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2M19 8v4M17 10h4'],
   ['history','操作记录','M3 12a9 9 0 1 1 2 6M3 5v7h6M12 7v6l4 2']
 ];
 const colors=['普通','高级','稀有','神器','史诗','勇者','传说','神话'];
@@ -59,7 +60,12 @@ createApp({
     const activities=ref([]),activitiesLoading=ref(false),activityFilter=ref('all'),activityBusy=ref(false);
     const opsKind=ref('RestoreFatigue'),contractType=ref(22),contractDays=ref(30),mailIds=ref(''),forceDelete=ref(false),wallet=ref({ceraDelta:0,goldDelta:0,coinDelta:0});
     const audit=ref({total:0,entries:[]}),auditOffset=ref(0),auditLimit=50,auditLoading=ref(false),auditFilters=ref({account:'',action:'',q:''});
-    const auditLabels={grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护',ItemMail:'物品邮件',GoldMail:'金币邮件',WeiyangMail:'未央定制玉',EditItem:'物品编辑',SetSkillPoints:'SP/TP',RestoreFatigue:'恢复疲劳',SetContract:'账号契约',DeleteMails:'清理邮件',WalletDelta:'货币增减',Notice:'在线公告',Kick:'踢下线',Activity:'活动管理',Credit:'点券充值'};
+    const fakePlayers=ref([]),fakeLoading=ref(false),fakeBusy=ref(false),fakeEditing=ref(false);
+    const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000});
+    const fakeForm=ref(fakeBlank()),fakeMessagesText=ref(''),fakeSayId=ref(0),fakeSayText=ref('');
+    const fakeChannels=[[11,'贝尔玛尔公国'],[12,'凡内斯王国'],[13,'第七帝国'],[14,'魔界'],[15,'德洛斯帝国'],[16,'瓦哈伊特'],[19,'神界'],[17,'神界（高级地下城）'],[36,'交易 - 拍卖行']];
+    const fakeJobs=['男鬼剑士','女格斗家','男神枪手','女魔法师','男圣职者','女神枪手','暗夜使者','男格斗家','男魔法师','黑暗武士','缔造者','女鬼剑士','守护者','魔枪士','女圣职者','枪剑士','弓箭手'];
+    const auditLabels={grant:'邮件发放',credit:'点券充值','quest-chapter':'主线定位',maintenance:'角色维护',ItemMail:'物品邮件',GoldMail:'金币邮件',WeiyangMail:'未央定制玉',EditItem:'物品编辑',SetSkillPoints:'SP/TP',RestoreFatigue:'恢复疲劳',SetContract:'账号契约',DeleteMails:'清理邮件',WalletDelta:'货币增减',Notice:'在线公告',Kick:'踢下线',Activity:'活动管理',FakePlayer:'在线假人',FakePlayerDelete:'删除假人',FakePlayerSay:'假人发言',Credit:'点券充值'};
     let serial=0,findSerial=0,inspectSerial=0,planSerial=0,onlineTimer=null,onlinePolling=false;
     async function api(path, body, raw=false) {
       if(location.protocol==='file:')throw Error('请使用 110CN GM 启动入口连接管理后台');
@@ -86,6 +92,7 @@ createApp({
       if(id==='online')refreshOnline();
       if(id==='activities')loadActivities();
       if(id==='audit')loadAudit(0);
+      if(id==='fake')loadFakePlayers();
       if(['items','home','points'].includes(id))inspect();
     }
     function select(id){
@@ -224,6 +231,72 @@ ${a.note}`))return;
         if(page.value==='audit')loadAudit(0);
       }catch(e){fail(e)}
       finally{activityBusy.value=false}
+    }
+    async function loadFakePlayers(){
+      if(fakeLoading.value||!ready.value)return;
+      fakeLoading.value=true;
+      try{
+        const data=await api('fake-players');
+        fakePlayers.value=Array.isArray(data.players)?data.players:[];
+      }catch(e){fail(e)}
+      finally{fakeLoading.value=false}
+    }
+    function editFake(p){
+      fakeEditing.value=true;
+      fakeForm.value=p?JSON.parse(JSON.stringify(p)):fakeBlank();
+      fakeMessagesText.value=(fakeForm.value.chatMessages||[]).join('\n');
+      fakeSayId.value=p?p.id:0;
+      error.value='';info.value='';
+    }
+    function newFake(){editFake(null);tell('填写假人配置后点击保存')}
+    async function saveFake(){
+      if(fakeBusy.value||!ready.value)return;
+      const f=fakeForm.value;
+      const name=String(f.name||'').trim();
+      if(!name){fail(Error('请填写假人名字'));return}
+      const messages=fakeMessagesText.value.split('\n').map(x=>x.trim()).filter(Boolean);
+      if(messages.length>32){fail(Error('最多配置 32 条聊天语句'));return}
+      const growType=typeof f.growType==='string'?parseInt(f.growType,16):Number(f.growType);
+      if(!Number.isFinite(growType)){fail(Error('GrowType 格式无效，例如 0x33'));return}
+      // 0x33 字符串经 parseInt(...,16) 得到十进制 51，可直接提交给服务端 byte。
+      const payload={...f,name,chatMessages:messages,id:Number(f.id)||0,job:Number(f.job),level:Number(f.level),growType,channelId:Number(f.channelId),town:Number(f.town),area:Number(f.area),x:Number(f.x),y:Number(f.y),direction:Number(f.direction),moveRadius:Number(f.moveRadius),moveSpeed:Number(f.moveSpeed),moveIntervalMs:Number(f.moveIntervalMs),chatIntervalMs:Number(f.chatIntervalMs),enabled:!!f.enabled,moveEnabled:!!f.moveEnabled,chatEnabled:!!f.chatEnabled};
+      fakeBusy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('fake-player',payload);
+        fakePlayers.value=data.players||[];
+        const saved=(data.players||[]).find(x=>x.name===name);
+        tell(saved?`已保存假人 #${saved.id} ${saved.name}`:'已保存假人配置');
+        if(saved){fakeForm.value=JSON.parse(JSON.stringify(saved));fakeEditing.value=true;fakeSayId.value=saved.id}
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{fakeBusy.value=false}
+    }
+    async function deleteFake(p){
+      if(fakeBusy.value||!ready.value)return;
+      if(!window.confirm(`确认删除假人 ${p.name}（#${p.id}）？`))return;
+      fakeBusy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('fake-player/delete',{characterId:p.id});
+        fakePlayers.value=data.players||[];
+        tell('已删除假人 '+p.name);
+        if(fakeSayId.value===p.id){fakeSayId.value=0;fakeEditing.value=false;fakeForm.value=fakeBlank();fakeMessagesText.value=''}
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{fakeBusy.value=false}
+    }
+    async function sayFake(){
+      if(fakeBusy.value||!ready.value)return;
+      const id=Number(fakeSayId.value)||0;
+      const text=(fakeSayText.value||'').trim();
+      if(!id||!text){fail(Error('请选择假人并输入要说的话'));return}
+      fakeBusy.value=true;error.value='';info.value='';
+      try{
+        const data=await api('fake-player/say',{characterId:id,text});
+        tell(`假人已说话：送达 ${data.sentCount??0} 名同场景在线玩家`);
+        fakeSayText.value='';
+        if(page.value==='audit')loadAudit(0);
+      }catch(e){fail(e)}
+      finally{fakeBusy.value=false}
     }
     async function loadAudit(start=0){
       if(auditLoading.value||!ready.value)return;
@@ -455,6 +528,7 @@ ${a.note}`))return;
       noticeTarget,noticeText,refreshOnline,useNoticeTarget,sendNotice,kickPlayer,
       activities,activitiesLoading,activityFilter,activityBusy,hotActivities,shownActivities,loadActivities,toggleActivity,
       opsKind,contractType,contractDays,mailIds,forceDelete,wallet,contractTypes,
-      audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl};
+      audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl,
+      fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
   }
 }).mount('#desk');

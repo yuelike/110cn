@@ -54,6 +54,9 @@ public static partial class Program
             builder.Services.AddSingleton(new LocalGmPolicy(gameplay.GmAccounts, gameplay.OperatorGmEnabled));
             builder.Services.AddSingleton(sp=>new LocalGmWeiyangMailRules(sp.GetRequiredService<ILocalWeiyangOddCatalog>(),
                 sp.GetRequiredService<ILocalWeiyangAssetCatalog>()));
+            builder.Services.AddSingleton(sp=>new LocalFakePlayerService(root,sp.GetRequiredService<LocalPlayerConnections>(),
+                sp.GetService<ILocalTownRoutes>(),sp.GetService<ILogger<LocalFakePlayerService>>()));
+            builder.Services.AddSingleton<IHostedService>(sp=>sp.GetRequiredService<LocalFakePlayerService>());
             builder.Services.AddSingleton(sp=>
             {
                 var weiyangMail=sp.GetRequiredService<LocalGmWeiyangMailRules>();
@@ -67,7 +70,8 @@ public static partial class Program
                     unlockSpecialChannelQuests:!options.Client110StrictEndgameGates,
                     connections:sp.GetService<LocalPlayerConnections>(),
                     growth110:sp.GetService<ILocalClient110GrowthCatalog>(),
-                    festivalCatalog:sp.GetService<Client110FestivalCatalog>());
+                    festivalCatalog:sp.GetService<Client110FestivalCatalog>(),
+                    fakePlayers:sp.GetService<LocalFakePlayerService>());
             });
             // Every durable local contract is served by the same MySqlStateStore owner.
             foreach(var storeContract in new[]{
