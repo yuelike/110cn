@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Serve100.Game;
 using Serve100.Infrastructure.Resources;
 
 namespace Serve100.Host;
@@ -36,8 +37,12 @@ public sealed partial class GmWebCatalog
     public static string? ResolveSubType(GmWebItem item)
         => string.IsNullOrWhiteSpace(item.SubType) ? InferSubType(item.Kind, item.Tag, item.Path) : item.SubType;
 
+    // 110CN 普通道具的 [stack limit] 缺省按 PVF/本地模板语义视为无限（uint.MaxValue）；
+    // 网页层使用有符号 int 承载，统一以 int.MaxValue 表示可叠加到 GM/背包单附件上限。
+    public const int UnlimitedStackLimit = int.MaxValue;
+
     public static int ResolveStackLimit(GmWebItem item)
-        => item.StackLimit > 0 ? item.StackLimit : (item.Kind == "equipment" ? 1 : 0);
+        => item.StackLimit > 0 ? item.StackLimit : (item.Kind == "equipment" ? 1 : UnlimitedStackLimit);
 
     private void IndexItems(GmWebItem[] raw)
     {
@@ -155,12 +160,26 @@ public sealed partial class GmWebCatalog
         string tag = Field(kind == "equipment" ? "equipment type" : "stackable type");
         var match = Regex.Match(tag, @"`\[([^\]]+)\]`");
         string resolvedTag = match.Success ? match.Groups[1].Value : kind;
-        int stackLimit = kind == "equipment" ? 1 : Math.Max(1, Number("stack limit"));
+        int stackLimit = kind == "equipment" ? 1 : ParseStackLimit(id, Field("stack limit"));
         return new(id, string.IsNullOrWhiteSpace(name) ? path : name, kind,
             resolvedTag, Number("minimum level"), Number("rarity"), path)
         {
             StackLimit = stackLimit,
             SubType = InferSubType(kind, resolvedTag, path)
         };
+    }
+
+    // 与服务端 LocalPvfItemTemplates/LocalPvfGiftItemTemplates 对齐：PVF 未写 [stack limit] 时
+    // 模板默认 uint.MaxValue（可叠加），而不是 1。旧实现把缺省误判为 1，导致材料/消耗品
+    // 被错误按每封 1 个拆分。显式上限仍按原值（最多上限截断到 int.MaxValue）。
+    private static int ParseStackLimit(uint id, string value)
+    {
+        string text = value.Trim();
+        if (text.Length == 0) return UnlimitedStackLimit;
+        if (!uint.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out uint limit) || limit == 0)
+            return 1;
+        // 服务端 LocalItemTemplate.StackLimit 对客户端补丁登记过的黄金增幅书将显式单件上限提升为 1000。
+        if (limit == 1 && LocalGoldenAmplificationBooks.Contains(id)) limit = 1000;
+        return limit >= int.MaxValue ? UnlimitedStackLimit : (int)limit;
     }
 }

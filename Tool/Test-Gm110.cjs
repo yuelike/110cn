@@ -47,7 +47,24 @@ assert.throws(()=>g.loadout(s,ch,plan,rows.slice(1)));
 assert.throws(()=>g.loadout(s,{...ch,level:109},plan,rows));
 assert.throws(()=>g.itemGrant({...rows[0],mailUnsupportedReason:'blocked'},1,plan.weapon));
 assert.throws(()=>g.itemGrant({kind:'stackable',stackLimit:10,itemId:10},11));
+// 显式堆叠上限的道具仍按该上限拆分（与缺省的无限堆叠不同）。
+assert.deepEqual(g.splitGrant({kind:'stackable',stackLimit:10,itemId:10},10),[{count:10,copies:1}]);
+assert.deepEqual(g.splitGrant({kind:'stackable',stackLimit:10,itemId:10},25),[{count:10,copies:2},{count:5,copies:1}]);
 assert.throws(()=>g.itemGrant(rows[0],2,plan.weapon));
+// 缺省 [stack limit]（Host 以 int.MaxValue 表示无限）的材料/消耗品应可一次性发多个，仅受单封 1,000,000 上限约束。
+const unlimited={kind:'stackable',stackLimit:2147483647,itemId:3037,name:'无色小晶块'};
+assert.deepEqual(g.itemGrant(unlimited,50),{templateId:3037,count:50});
+assert.deepEqual(g.itemGrant(unlimited,1000000),{templateId:3037,count:1000000});
+assert.throws(()=>g.itemGrant(unlimited,1000001),/邮件数量/);
+assert.deepEqual(g.splitGrant(unlimited,50),[{count:50,copies:1}]);
+assert.deepEqual(g.splitGrant(unlimited,1000000),[{count:1000000,copies:1}]);
+assert.deepEqual(g.splitGrant(unlimited,2500000),[{count:1000000,copies:2},{count:500000,copies:1}]);
+assert.equal(g.splitGrantMails(unlimited,2500000).length,3);
+assert.equal(g.splitGrantMails(unlimited,1000000).length,1);
+const singleRequest=g.request(s,ch,'grant',g.itemGrant(unlimited,50),'无色 50',()=>'33333333-3333-4444-8555-333333333333');
+assert.equal(singleRequest.body.count,50);
+assert.equal(singleRequest.kind,'grant');
+assert.equal(g.classify(singleRequest,true,{success:true,status:'Granted',requestId:singleRequest.body.requestId,readBack:true,messageId:'123'}),'confirmed');
 // 多封拆分：堆叠物品按单封上限分封，最后余数一封；装备每封一件。
 const stack=id=>({kind:'stackable',stackLimit:1000,itemId:id||10,name:'测试材料'});
 assert.deepEqual(g.splitGrant(stack(),1),[{count:1,copies:1}]);

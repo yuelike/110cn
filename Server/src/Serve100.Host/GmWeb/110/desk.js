@@ -46,7 +46,8 @@ createApp({
         const parts=splitGrantMails(x,n);
         if(parts.length<=1)return '';
         const per=x.kind==='equipment'?'1 件':fmt(Math.min(x.stackLimit||1,1000000))+' 件';
-        return `共 ${fmt(n)} 件，将自动拆分为 ${parts.length} 封邮件（每封 ${per}）`;
+        const unit=x.kind==='equipment'?'件':'个';
+        return `共 ${fmt(n)} ${unit}，将自动拆分为 ${parts.length} 封邮件（每封 ${per}）`;
       }catch(e){return '';}
     });
     const category=ref(''),term=ref(''),tag=ref(''),rarity=ref(-1),minimum=ref(''),results=ref([]),total=ref(0),offset=ref(0),looking=ref(false);

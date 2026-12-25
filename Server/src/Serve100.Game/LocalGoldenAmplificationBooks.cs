@@ -1,10 +1,10 @@
 namespace Serve100.Game;
 
-internal static class LocalGoldenAmplificationBooks
+public static class LocalGoldenAmplificationBooks
 {
     // Exact identities from the 100CN stackable index; translated names can be shared by distinct items.
     // The client patch raises only explicit single-copy limits. Other native limits are retained.
-    internal static bool Contains(uint id)=>id is
+    public static bool Contains(uint id)=>id is
         8238 or 2683325 or 2683801 or 10008751 or 10008792 or 10147774 or 10316656 or 10319311 or
         490013881 or 490013884 or 490013944 or 490013976 or 490014109 or 490014179 or 490014494 or 490014567 or
         490016358 or 490016364 or 490016452 or 490016502 or 490016534 or 490016585 or 490017081 or 490017170 or

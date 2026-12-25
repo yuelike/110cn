@@ -7,6 +7,8 @@ namespace Serve100.Host;
 public sealed partial class GmWebCatalog
 {
     private const long MaximumCacheBytes = 256L * 1024 * 1024;
+    // v3 修正了缺省 [stack limit] 的堆叠上限（v1/v2 缓存把材料默认写成 1，导出后需重新生成）。
+    private const int CurrentCacheVersion = 3;
     private sealed record CatalogCache(int Version, string PvfSha256, string ProfileSha256, string SidecarSha256, GmWebItem[] Items)
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -33,7 +35,11 @@ public sealed partial class GmWebCatalog
         if (input.Length > MaximumCacheBytes) throw new InvalidDataException("GM 物品索引超过 256 MiB 上限");
         var cache = await JsonSerializer.DeserializeAsync<CatalogCache>(input, cancellationToken: token)
             ?? throw new InvalidDataException("GM 物品索引为空");
-        if (cache.Version is not (1 or 2) || cache.PvfSha256 != pvfSha256 || cache.ProfileSha256 != Fingerprint(profile)
+        if (cache.Version is not (1 or 2 or CurrentCacheVersion))
+            throw new InvalidDataException("GM 物品索引格式版本不受支持，请重新生成索引");
+        if (cache.Version != CurrentCacheVersion)
+            throw new InvalidDataException("GM 物品索引版本过旧，堆叠上限需要重新计算，请重新生成索引");
+        if (cache.PvfSha256 != pvfSha256 || cache.ProfileSha256 != Fingerprint(profile)
             || cache.SidecarSha256 != Fingerprint(Sidecar(pvf)))
             throw new InvalidDataException("GM 物品索引与当前 PVF 或解码输入不匹配，请重新生成索引");
         if (cache.Items is null || cache.Items.Length > 1_000_000 || cache.Items.Any(row => row is null
@@ -53,7 +59,7 @@ public sealed partial class GmWebCatalog
     {
         ValidateOutput(path, pvf, profile);
         ValidateWeiyang(weiyang, items);
-        return WriteCacheCoreAsync(path, new CatalogCache(1, pvfSha256, Fingerprint(profile), Fingerprint(Sidecar(pvf)), items)
+        return WriteCacheCoreAsync(path, new CatalogCache(CurrentCacheVersion, pvfSha256, Fingerprint(profile), Fingerprint(Sidecar(pvf)), items)
             { Weiyang = weiyang }, token);
     }
 
@@ -98,7 +104,7 @@ public sealed partial class GmWebCatalog
         ValidateOutput(output, config.PvfPath, config.ClientProfilePath);
         string hash = Fingerprint(config.PvfPath);
         if (hash == "missing") throw new FileNotFoundException("GM catalog requires the matching PVF");
-        var identity = new CatalogCache(1, hash, Fingerprint(config.ClientProfilePath), Fingerprint(Sidecar(config.PvfPath)), []);
+        var identity = new CatalogCache(CurrentCacheVersion, hash, Fingerprint(config.ClientProfilePath), Fingerprint(Sidecar(config.PvfPath)), []);
         var catalog = new GmWebCatalog();
         await catalog.LoadAsync(config.PvfPath, config.ClientProfilePath, hash, default, includeWeiyang: true, budgetPolicy: config.ResourceBudget);
         if (!catalog.Ready) throw new InvalidDataException(catalog.Error ?? "GM catalog failed to load");

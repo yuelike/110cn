@@ -18,7 +18,7 @@ internal static class GmWebAdminTests
         yield return ("GM offline item editor validates revisions and edits stacks, craft, cargo, avatar and pet data", EditItems);
         yield return ("GM maintenance supports wallet delta, fatigue restore, account contracts and safe/force mail cleanup", MaintenanceRules);
         yield return ("GM maintenance supports SP/TP set and rejects invalid or unrelated inputs", SkillPointRules);
-        yield return ("GM catalog infers weapon subtypes, filters placeholders and remains v1 cache compatible", CatalogEnhancements);
+        yield return ("GM catalog infers weapon subtypes, filters placeholders, defaults stack limits and remains cache compatible", CatalogEnhancements);
         yield return ("GM audit log persists JSONL entries, filters with pagination and exports UTF-8 BOM CSV", AuditLog);
         yield return ("GM activity management hot-switches only dynamic events, persists overrides and rejects restart-only or unknown events", ActivityManagement);
     }
@@ -402,6 +402,21 @@ internal static class GmWebAdminTests
         Check.Equal(1000, stack.StackLimit);
         Check.True(stack.SubType is null);
 
+        // PVF 缺省 [stack limit] 的堆叠物品（材料/消耗品）默认可叠加：与服务端 uint.MaxValue 语义一致，
+        // GM 网页单次可发多个，仅受单封 1,000,000 的 GM 上限约束，不再被误判成每封 1 个。
+        var unlimited = GmWebCatalog.Parse(20005, "stackable", "stackable/material/cubepiece_clear.stk",
+            "[name]\n`无色小晶块`\n[minimum level]\n1\n[rarity]\n1\n[stackable type]\n`[material]` 2\n");
+        Check.Equal(GmWebCatalog.UnlimitedStackLimit, unlimited.StackLimit);
+        Check.Equal(int.MaxValue, unlimited.StackLimit);
+        var explicitOne = GmWebCatalog.Parse(20006, "stackable", "stackable/etc/single.stk",
+            "[name]\n`限制单件`\n[minimum level]\n1\n[stackable type]\n`[etc]` 0\n[stack limit]\n1\n");
+        Check.Equal(1, explicitOne.StackLimit);
+        var golden = GmWebCatalog.Parse(490013884, "stackable", "stackable/490013001/chn_490013884.stk",
+            "[name]\n`远古的黄金增幅书`\n[minimum level]\n1\n[stackable type]\n`[etc]` 0\n[stack limit]\n1\n");
+        Check.Equal(1000, golden.StackLimit);
+        Check.Equal(GmWebCatalog.UnlimitedStackLimit, GmWebCatalog.ResolveStackLimit(unlimited));
+        Check.Equal(1, GmWebCatalog.ResolveStackLimit(explicitOne));
+
         var dummy = new GmWebItem(20003, "name_99999", "stackable", "material", 1, 0, "stackable/dummy.stk");
         Check.True(GmWebCatalog.IsPlaceholder(dummy));
 
@@ -414,6 +429,20 @@ internal static class GmWebAdminTests
         var v1Katana = new GmWebItem(20001, "太极天帝剑", "equipment", "weapon", 100, 4, "equipment/character/swordman/weapon/katana/test.equ");
         await GmWebCatalog.WriteCacheAsync(cache, pvf, profile, SyntheticHash, [v1Katana, longbow, stack, dummy], default);
         var loaded = new GmWebCatalog();
+        await loaded.LoadAsync(pvf, profile, SyntheticHash, default, cache);
+        Check.True(loaded.Ready, loaded.Error ?? "not ready");
+        // 旧版 v1/v2 缓存因缺省堆叠上限被错误写成 1，应被拒绝并提示重新生成；当前写入为 v3。
+        string cacheJson = await File.ReadAllTextAsync(cache);
+        Check.True(cacheJson.Contains("\"Version\":3", StringComparison.Ordinal), "fresh cache must be v3");
+        foreach (int oldVersion in new[] { 1, 2 })
+        {
+            await File.WriteAllTextAsync(cache, System.Text.RegularExpressions.Regex.Replace(cacheJson, "\"Version\":3", $"\"Version\":{oldVersion}"));
+            var stale = new GmWebCatalog();
+            await stale.LoadAsync(pvf, profile, SyntheticHash, default, cache);
+            Check.True(!stale.Ready && stale.Error is not null && stale.Error.Contains("重新生成"), $"v{oldVersion} cache must be rejected for stale stack limits");
+        }
+        await File.WriteAllTextAsync(cache, cacheJson);
+        loaded = new GmWebCatalog();
         await loaded.LoadAsync(pvf, profile, SyntheticHash, default, cache);
         Check.True(loaded.Ready, loaded.Error ?? "not ready");
         Check.Equal(v1Katana, loaded.FindById(20001));
