@@ -504,9 +504,19 @@ public sealed class LocalFakePlayerService : BackgroundService
         LocalWeaponView? plainWeapon = weapon is null
             ? null
             : new(weapon.TemplateId, weapon.QualitySeed == 0 ? 1u : weapon.QualitySeed, weapon.Durability);
-        byte[] stats = _templates is not null
-            ? LocalEntryPackets.Stats(StatsFromTemplate(_templates.Get(definition.Job)))
-            : ActorStats;
+        byte[] stats = ActorStats;
+        if (_templates is not null)
+        {
+            try
+            {
+                if (_templates.Get(definition.Job) is { } template) stats = LocalEntryPackets.Stats(StatsFromTemplate(template));
+            }
+            catch (Exception error) when (error is InvalidOperationException or InvalidDataException or ArgumentException or KeyNotFoundException)
+            {
+                // 角色模板/成长目录不可用时回退到内置基础属性，保证假人投影不因资源准备时序中断。
+                stats = ActorStats;
+            }
+        }
         // AreaState 第 0 位强制置 1（与真实玩家城镇投影一致）；使用观察者当前 live town/area 保证同屏 N24 区域一致。
         var view = new LocalCharacterView(definition.Id, definition.Name, definition.Job, definition.Level, definition.GrowType,
             Created: 1700000000u, Stats: stats, TutorialDone: true,
@@ -940,13 +950,13 @@ public sealed class LocalFakePlayerService : BackgroundService
                     if (id is < FirstId or > LastId || _fakes.ContainsKey(id) || _fakes.Count >= MaximumPlayers) continue;
                     _fakes[id] = CreateRuntime(normalized, nowMs);
                 }
-                catch (Exception error) when (error is InvalidDataException or ProtocolException)
+                catch (Exception error) when (error is not OperationCanceledException)
                 {
                     _log?.LogWarning("FakePlayerConfigEntryIgnored {Name}: {Reason}", row?.Name, error.Message);
                 }
             }
         }
-        catch (Exception error) when (error is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception error) when (error is not OperationCanceledException)
         {
             _log?.LogWarning(error, "FakePlayerConfigLoadFailed");
         }

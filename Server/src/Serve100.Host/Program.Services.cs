@@ -57,7 +57,7 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>new LocalFakePlayerService(root,sp.GetRequiredService<LocalPlayerConnections>(),
                 sp.GetService<ILocalTownRoutes>(),sp.GetService<ILogger<LocalFakePlayerService>>(),
                 items:sp.GetService<ILocalItemTemplates>(), commerce:sp.GetService<LocalCommerceCatalog>(),
-                templates:sp.GetService<ILocalCharacterTemplates>(), expertJobs:sp.GetService<ILocalExpertJobCatalog>()));
+                templates:sp.GetService<LocalCharacterTemplates>(), expertJobs:sp.GetService<ILocalExpertJobCatalog>()));
             builder.Services.AddSingleton<IHostedService>(sp=>sp.GetRequiredService<LocalFakePlayerService>());
             builder.Services.AddSingleton(sp=>
             {
@@ -546,7 +546,18 @@ public static partial class Program
                 aradConquest:sp.GetRequiredService<LocalAradConquestCatalog>(),
                 client110AutoResumeOrdinaryDungeon:options.Client110AutoResumeOrdinaryDungeon,
                 relaxedClient110Channels:bridge110&&!options.Client110StrictEndgameGates,
-                channelLoad:id=>sp.GetService<LocalFakePlayerService>()?.ChannelLoad(id)??0));
+                channelLoad:id=>
+                {
+                    uint bots=sp.GetService<LocalFakePlayerService>()?.ChannelLoad(id)??0;
+                    var server=sp.GetService<TcpServer>();
+                    if(server is null)return Math.Min(500,bots);
+                    uint players=0;
+                    foreach(var peer in server.OnlineGameContexts())
+                        if(peer.ChannelId==id&&peer.Session.Snapshot.Active
+                            &&peer.Session.Snapshot.Get<LocalAccountSnapshot>() is {Selected:not null} account
+                            &&account.OwnerGuid==peer.Session.Id)players++;
+                    return Math.Min(500,bots+players);
+                }));
             builder.Services.AddSingleton(sp=>new LocalDeathLifecycle(sp.GetRequiredService<LocalEntryModule>(),sp.GetRequiredService<ILocalOculusCatalog>(),
                 dropSource:gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalDungeonDropCatalog>():null,
                 maximumConnections:options.MaximumConnections,raids:sp.GetService<LocalBlackExileModule>(),
