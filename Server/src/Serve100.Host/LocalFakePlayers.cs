@@ -38,7 +38,19 @@ public sealed record FakePlayerDefinition
     public uint[] EquipmentTemplateIds { get; init; } = [];
     /// <summary>穿戴装扮模板 ID（avatar）；空表示不穿戴额外装扮，使用职业默认外观。</summary>
     public uint[] AvatarTemplateIds { get; init; } = [];
+    /// <summary>行为类型：Stand=固定站街，Stroll=按路点巡街，Disassembler=开启分解机的站街假人。</summary>
+    public string Kind { get; init; } = "Stand";
+    /// <summary>Stroll 路点；为空且 MoveEnabled 时保留旧版随机走动。</summary>
+    public FakeWaypoint[] Waypoints { get; init; } = [];
+    /// <summary>巡街移动速度（像素/秒）。</summary>
+    public ushort PixelsPerSecond { get; init; } = 120;
+    /// <summary>N546 动作通知里的动画速度参数。</summary>
+    public ushort Speed { get; init; } = 100;
+    public byte MachineLevel { get; init; } = 1;
+    public uint Fee { get; init; } = 0;
 }
+
+public sealed record FakeWaypoint(ushort X, ushort Y, int WaitMilliseconds = 0, byte GridDirection = 0);
 
 /// <summary>
 /// Owns the in-memory runtime state of configured fake town actors and reconciles them to real
@@ -78,9 +90,23 @@ public sealed class LocalFakePlayerService : BackgroundService
         public int ChatIndex { get; set; }
         public int ChatVersion { get; set; }
         public string? LastMessage { get; set; }
+        // Stroll waypoint runtime state (linear interpolation between waypoints, wait at each stop).
+        public int WaypointIndex { get; set; }
+        public bool Moving { get; set; }
+        public bool Waiting { get; set; }
+        public long WaitUntilMs { get; set; }
+        public long SegmentStartMs { get; set; }
+        public long SegmentEndMs { get; set; }
+        public ushort SegmentFromX { get; set; }
+        public ushort SegmentFromY { get; set; }
+        public ushort SegmentToX { get; set; }
+        public ushort SegmentToY { get; set; }
+        public byte SegmentGrid { get; set; } = 5;
+        public bool ShopOpen { get; set; }
+        public string LastKind { get; set; } = "Stand";
     }
 
-    private sealed record SeenState(int Version, ushort X, ushort Y, int ChatVersion);
+    private sealed record SeenState(int Version, ushort X, ushort Y, int ChatVersion, bool ShopOpen = false);
 
     private sealed record PersistedFile(int SchemaVersion, FakePlayerDefinition[] Players, bool Enabled = true);
 
@@ -90,6 +116,8 @@ public sealed class LocalFakePlayerService : BackgroundService
     private readonly ILocalTownRoutes? _towns;
     private readonly ILocalItemTemplates? _items;
     private readonly LocalCommerceCatalog? _commerce;
+    private readonly ILocalCharacterTemplates? _templates;
+    private readonly ILocalExpertJobCatalog? _expertJobs;
     private readonly ILogger<LocalFakePlayerService>? _log;
     private readonly Func<DateTimeOffset> _clock;
     private readonly object _gate = new();
@@ -104,7 +132,8 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     public LocalFakePlayerService(string root, LocalPlayerConnections players, ILocalTownRoutes? towns = null,
         ILogger<LocalFakePlayerService>? log = null, Func<DateTimeOffset>? clock = null,
-        ILocalItemTemplates? items = null, LocalCommerceCatalog? commerce = null)
+        ILocalItemTemplates? items = null, LocalCommerceCatalog? commerce = null, ILocalCharacterTemplates? templates = null,
+        ILocalExpertJobCatalog? expertJobs = null)
     {
         _root = Path.GetFullPath(root);
         _path = Path.Combine(_root, "runtime", "fake-players.json");
@@ -112,6 +141,8 @@ public sealed class LocalFakePlayerService : BackgroundService
         _towns = towns;
         _items = items;
         _commerce = commerce;
+        _templates = templates;
+        _expertJobs = expertJobs;
         _log = log;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
@@ -127,6 +158,16 @@ public sealed class LocalFakePlayerService : BackgroundService
                 EnsureLoaded();
                 return _globalEnabled;
             }
+        }
+    }
+
+    public uint ChannelLoad(ushort channel)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            if (!_globalEnabled) return 0;
+            return (uint)_fakes.Values.Count(row => row.Definition.Enabled && row.Definition.ChannelId == channel);
         }
     }
 
@@ -316,11 +357,12 @@ public sealed class LocalFakePlayerService : BackgroundService
             }
             else
             {
-                // 全局关闭时保留配置和内存状态，但停止移动/聊天，并让下方对账逻辑向已投影玩家发送 N6。
+                // 全局关闭时保留配置和内存状态，但停止移动/聊天，并让下方对账逻辑向已投影玩家发送 N526/N6。
                 fakes = [];
             }
         }
         var viewers = _players.CurrentPlayers().Where(IsEligibleViewer).ToArray();
+        var occupied = _players.CurrentPlayers().Where(view => view.Identity.Uid != 0).Select(view => view.Identity.Uid).ToHashSet();
         var active = viewers.Select(view => view.Identity.Session.Id).ToHashSet();
         foreach (var session in _seen.Keys.Where(key => !active.Contains(key)).ToArray())
         {
@@ -336,53 +378,97 @@ public sealed class LocalFakePlayerService : BackgroundService
                 seen = [];
                 _seen[session] = seen;
             }
-            string sceneKey = $"{viewer.Identity.ChannelId}:{viewer.Account.Selected!.Town}:{viewer.Account.Selected.Area}";
+            var selected = viewer.Account.Selected!;
+            ushort town = selected.Town, area = selected.Area;
+            if (viewer.Snapshot.Get<LocalTownLivePosition>() is { } live && live.Matches(viewer.Account, selected))
+            {
+                town = live.Town; area = live.Area;
+            }
+            string sceneKey = $"{viewer.Identity.ChannelId}:{town}:{area}";
             if (!_seenScene.TryGetValue(session, out var priorScene) || priorScene != sceneKey)
             {
-                // The client clears its scene actor table on a town/area/channel switch.
+                // 客户端在切换城镇/区域/频道时会清空场景 actor 表；新区域从头对账。
                 seen.Clear();
                 _seenScene[session] = sceneKey;
             }
-            // Remove actors that were disabled, deleted, re-created or moved to another scene.
+            var visible = fakes.Where(fake => fake.Definition.Enabled && Matches(viewer, fake.Definition, occupied, town, area)).ToArray();
+            // 不再可见：先 N526 关店（如果之前开着），再 N6 移除投影。
             foreach (ushort id in seen.Keys.ToArray())
             {
-                var fake = fakes.FirstOrDefault(row => row.Definition.Id == id);
-                bool keep = fake is not null && fake.Definition.Enabled && Matches(viewer, fake.Definition)
-                    && seen[id].Version == fake.Version;
+                var fake = visible.FirstOrDefault(row => row.Definition.Id == id);
+                bool keep = fake is not null && seen[id].Version == fake.Version;
                 if (keep) continue;
-                byte[] remove = Frame(6, LocalSocialPresencePackets.Remove(id));
-                if (await TrySendAsync(viewer, remove, () => _players.IsCurrent(viewer.Identity), token))
-                    seen.Remove(id);
-            }
-            foreach (var fake in fakes)
-            {
-                var definition = fake.Definition;
-                if (!definition.Enabled || !Matches(viewer, definition)) continue;
-                if (!seen.TryGetValue(definition.Id, out var state))
+                var previous = seen[id];
+                bool removed = true;
+                if (previous.ShopOpen)
                 {
-                    bool entered = true;
-                    foreach (byte[] frame in EntryFrames(viewer, definition, fake))
-                    {
-                        if (await TrySendAsync(viewer, frame, () => _players.IsCurrent(viewer.Identity), token)) continue;
-                        entered = false;
-                        break;
-                    }
-                    if (entered) seen[definition.Id] = new(fake.Version, fake.CurrentX, fake.CurrentY, fake.ChatVersion);
-                    continue;
+                    byte[] close = Frame(LocalExpertJobShopPackets.ClosedOpcode, LocalExpertJobShopPackets.Closed(id));
+                    if (await TrySendAsync(viewer, close, () => _players.IsCurrent(viewer.Identity), token)) removed = true; else removed = false;
                 }
-                if (state.X != fake.CurrentX || state.Y != fake.CurrentY)
+                if (removed)
                 {
-                    byte[] move = Frame(LocalEntryPackets.PositionOpcode,
-                        LocalEntryPackets.Position(definition.Id, fake.CurrentX, fake.CurrentY, fake.LastGrid, definition.MoveSpeed));
-                    if (await TrySendAsync(viewer, move, () => _players.IsCurrent(viewer.Identity), token))
-                        seen[definition.Id] = state with { X = fake.CurrentX, Y = fake.CurrentY };
+                    byte[] remove = Frame(6, LocalSocialPresencePackets.Remove(id));
+                    if (await TrySendAsync(viewer, remove, () => _players.IsCurrent(viewer.Identity), token))
+                        seen.Remove(id);
+                }
+            }
+            // 新可见 actor：先发 N2 Mode0，再发一次覆盖本 tick 全部可见集合的 N24 TownSnapshot，最后补 N525 分解机开店。
+            var entering = visible.Where(fake => !seen.ContainsKey(fake.Definition.Id)).ToArray();
+            var enteredIds = entering.Select(fake => fake.Definition.Id).ToHashSet();
+            if (entering.Length > 0)
+            {
+                var views = visible.Select(fake => BuildView(fake.Definition, (byte)viewer.Identity.ChannelId, fake.CurrentX, fake.CurrentY, town, area)).ToArray();
+                byte[] snapshot = Frame(LocalEntryPackets.TownOpcode, Client110SocialPackets.TownSnapshot(town, area, views));
+                bool ok = true;
+                foreach (var fake in entering)
+                {
+                    byte[] mode0 = Frame(LocalEntryPackets.RosterOpcode, Client110EntryPackets.Mode0(BuildView(fake.Definition, (byte)viewer.Identity.ChannelId, fake.CurrentX, fake.CurrentY, town, area)));
+                    if (!await TrySendAsync(viewer, mode0, () => _players.IsCurrent(viewer.Identity), token)) { ok = false; break; }
+                }
+                if (ok && !await TrySendAsync(viewer, snapshot, () => _players.IsCurrent(viewer.Identity), token)) ok = false;
+                if (ok)
+                {
+                    foreach (var fake in entering)
+                    {
+                        var def = fake.Definition;
+                        if (def.Kind == "Disassembler")
+                        {
+                            byte[] open = Frame(LocalExpertJobShopPackets.OpenedOpcode, LocalExpertJobShopPackets.Opened(0, def.Id,
+                                Math.Max((byte)1, def.MachineLevel), def.Town, def.Area, fake.CurrentX, fake.CurrentY, checked((int)def.Fee), LocalExpertJobShopPackets.DeployedState, []));
+                            await TrySendAsync(viewer, open, () => _players.IsCurrent(viewer.Identity), token);
+                            fake.ShopOpen = true;
+                        }
+                        seen[def.Id] = new(fake.Version, fake.CurrentX, fake.CurrentY, fake.ChatVersion, fake.ShopOpen);
+                    }
+                }
+            }
+            // 已可见 actor 的状态变化：N546 动作/坐标，N525/N526 分解机开关，N12 聊天。
+            foreach (var fake in visible)
+            {
+                if (!seen.TryGetValue(fake.Definition.Id, out var state)) continue;
+                var def = fake.Definition;
+                // 入场 tick 已用 N24 带出当前位置，本 tick 不再重复发 N546。
+                if (!enteredIds.Contains(def.Id) && (state.X != fake.CurrentX || state.Y != fake.CurrentY || fake.Moving))
+                {
+                    byte[] motion = Frame(Client110SocialPackets.MotionNoticeOpcode, Client110SocialPackets.MotionNotice(
+                        def.Id, fake.CurrentX, fake.CurrentY, fake.LastGrid, (ushort)Math.Clamp((int)def.Speed, 1, 1000)));
+                    if (await TrySendAsync(viewer, motion, () => _players.IsCurrent(viewer.Identity), token))
+                        seen[def.Id] = state with { X = fake.CurrentX, Y = fake.CurrentY };
+                }
+                if (state.ShopOpen != fake.ShopOpen && def.Kind == "Disassembler")
+                {
+                    byte[] shop = fake.ShopOpen
+                        ? Frame(LocalExpertJobShopPackets.OpenedOpcode, LocalExpertJobShopPackets.Opened(0, def.Id, Math.Max((byte)1, def.MachineLevel), def.Town, def.Area, fake.CurrentX, fake.CurrentY, checked((int)def.Fee), LocalExpertJobShopPackets.DeployedState, []))
+                        : Frame(LocalExpertJobShopPackets.ClosedOpcode, LocalExpertJobShopPackets.Closed(def.Id));
+                    if (await TrySendAsync(viewer, shop, () => _players.IsCurrent(viewer.Identity), token))
+                        seen[def.Id] = seen[def.Id] with { ShopOpen = fake.ShopOpen };
                 }
                 if (fake.ChatVersion > state.ChatVersion && fake.LastMessage is { } message)
                 {
                     byte[] chat = Frame(Client110SocialPackets.ChatNoticeOpcode,
-                        Client110SocialPackets.ChatNotice(3, definition.Id, message));
+                        Client110SocialPackets.ChatNotice(3, def.Id, message));
                     if (await TrySendAsync(viewer, chat, () => _players.IsCurrent(viewer.Identity), token))
-                        seen[definition.Id] = state with { ChatVersion = fake.ChatVersion };
+                        seen[def.Id] = state with { ChatVersion = fake.ChatVersion };
                 }
             }
         }
@@ -411,26 +497,43 @@ public sealed class LocalFakePlayerService : BackgroundService
         ];
     }
 
-    private LocalCharacterView BuildView(FakePlayerDefinition definition, byte channel, ushort x, ushort y)
+    private LocalCharacterView BuildView(FakePlayerDefinition definition, byte channel, ushort x, ushort y, ushort? liveTown = null, ushort? liveArea = null)
     {
         var worn = BuildWorn(definition);
         var weapon = worn.FirstOrDefault(row => row.Slot == 12);
         LocalWeaponView? plainWeapon = weapon is null
             ? null
             : new(weapon.TemplateId, weapon.QualitySeed == 0 ? 1u : weapon.QualitySeed, weapon.Durability);
-        // Worn 用于 Mode0 的穿戴摘要；必须包含真实武器/防具/首饰/特殊装备/装扮，客户端按模板渲染外观。
+        byte[] stats = _templates is not null
+            ? LocalEntryPackets.Stats(StatsFromTemplate(_templates.Get(definition.Job)))
+            : ActorStats;
+        // AreaState 第 0 位强制置 1（与真实玩家城镇投影一致）；使用观察者当前 live town/area 保证同屏 N24 区域一致。
         var view = new LocalCharacterView(definition.Id, definition.Name, definition.Job, definition.Level, definition.GrowType,
-            Created: 1700000000u, Stats: ActorStats, TutorialDone: true,
-            Town: checked((byte)definition.Town), Area: checked((byte)definition.Area),
-            X: x, Y: y, Direction: definition.Direction, AreaState: 3,
+            Created: 1700000000u, Stats: stats, TutorialDone: true,
+            Town: checked((byte)(liveTown ?? definition.Town)), Area: checked((byte)(liveArea ?? definition.Area)),
+            X: x, Y: y, Direction: definition.Direction, AreaState: (byte)(3 | 1),
             Experience: 0, FatigueUsed: 0, FatigueLimit: 156, Weapon: plainWeapon)
         {
             ServerGroup = (byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
             Channel = channel,
             Worn = worn,
-            EquipmentSlotMask = (byte)(worn.Count == 0 ? 0 : 0x7F)
+            EquipmentSlotMask = (byte)(worn.Count == 0 ? 0 : 0x7F),
+            ExpertJob = definition.Kind == "Disassembler" ? (byte)3 : (byte)0,
+            ExpertExperience = 0
         };
         return view;
+    }
+
+    private static LocalStatsView StatsFromTemplate(LocalCharacterTemplate? template)
+    {
+        if (template is null) return new LocalStatsView(1000, 800, 50, 40, 35, 30, 0, 0, 0, 0, 50000, 10, 10, 100, 100, 100, 500, 100, 1000);
+        var s = template.Stats;
+        return new LocalStatsView(
+            checked((uint)s.Get("hp_max")), checked((uint)s.Get("mp_max")), checked((ushort)s.Get("strength")), checked((ushort)s.Get("vitality")),
+            checked((ushort)s.Get("intelligence")), checked((ushort)s.Get("spirit")), checked((short)s.Get("fire_resistance")), checked((short)s.Get("water_resistance")),
+            checked((short)s.Get("dark_resistance")), checked((short)s.Get("light_resistance")), checked((uint)s.Get("inventory_limit")), checked((ushort)s.Get("hp_regen_speed")),
+            checked((ushort)s.Get("mp_regen_speed")), checked((uint)s.Get("move_speed")), checked((ushort)s.Get("attack_speed")), checked((ushort)s.Get("cast_speed")),
+            checked((ushort)s.Get("hit_recovery")), checked((ushort)s.Get("jump_power")), checked((uint)s.Get("weight")));
     }
 
     private IReadOnlyList<LocalEquipmentView> BuildWorn(FakePlayerDefinition definition)
@@ -530,10 +633,11 @@ public sealed class LocalFakePlayerService : BackgroundService
         return true;
     }
 
-    private static bool Matches(LocalPlayerConnectionView viewer, FakePlayerDefinition definition)
+    private static bool Matches(LocalPlayerConnectionView viewer, FakePlayerDefinition definition, HashSet<ushort> occupied, ushort town, ushort area)
         => definition.ChannelId == viewer.Identity.ChannelId
-            && viewer.Account.Selected is { } selected
-            && definition.Town == selected.Town && definition.Area == selected.Area;
+            && !occupied.Contains(definition.Id)
+            && !LocalTownVisibility.PrivateRoom(town, area)
+            && LocalTownVisibility.SharedArea(definition.Town, definition.Area, town, area);
 
     private static byte[] Frame(ushort opcode, byte[] body)
         => PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, opcode, 0, body);
@@ -557,23 +661,55 @@ public sealed class LocalFakePlayerService : BackgroundService
     {
         var definition = fake.Definition;
         if (!definition.Enabled) return;
-        if (definition.MoveEnabled && definition.MoveRadius > 0)
+        // Kind=Stroll with waypoints: linear interpolation between stops, waiting WaitMilliseconds at each waypoint.
+        if (definition.Kind == "Stroll" && definition.Waypoints is { Length: > 0 } waypoints)
         {
+            if (fake.Waiting)
+            {
+                fake.Moving = false;
+                fake.LastGrid = 5;
+                if (nowMs >= fake.WaitUntilMs)
+                {
+                    fake.Waiting = false;
+                    fake.WaypointIndex = (fake.WaypointIndex + 1) % waypoints.Length;
+                    BeginWaypointSegment(fake, waypoints, nowMs);
+                }
+            }
+            else
+            {
+                if (fake.SegmentEndMs == 0) BeginWaypointSegment(fake, waypoints, nowMs);
+                if (nowMs >= fake.SegmentEndMs)
+                {
+                    fake.CurrentX = fake.SegmentToX;
+                    fake.CurrentY = fake.SegmentToY;
+                    fake.Moving = false;
+                    fake.LastGrid = 5;
+                    fake.Waiting = true;
+                    fake.WaitUntilMs = fake.SegmentEndMs + Math.Max(0, waypoints[fake.WaypointIndex].WaitMilliseconds);
+                }
+                else
+                {
+                    double ratio = Math.Clamp((double)(nowMs - fake.SegmentStartMs) / Math.Max(1, fake.SegmentEndMs - fake.SegmentStartMs), 0, 1);
+                    fake.CurrentX = (ushort)Math.Round(fake.SegmentFromX + (fake.SegmentToX - fake.SegmentFromX) * ratio);
+                    fake.CurrentY = (ushort)Math.Round(fake.SegmentFromY + (fake.SegmentToY - fake.SegmentFromY) * ratio);
+                    fake.Moving = true;
+                    fake.LastGrid = fake.SegmentGrid;
+                }
+            }
+        }
+        else if (definition.MoveEnabled && definition.MoveRadius > 0)
+        {
+            // Legacy random strolling inside a radius around the configured spawn point (kept for existing configs).
             if (fake.NextMoveAtMs == 0) fake.NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs);
             if (nowMs >= fake.NextMoveAtMs)
             {
-                if (!fake.HasTarget)
-                {
-                    ChooseTarget(fake);
-                }
+                if (!fake.HasTarget) ChooseTarget(fake);
                 int dx = fake.TargetX - fake.CurrentX, dy = fake.TargetY - fake.CurrentY;
                 double distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
                 if (distance < 1.0)
                 {
-                    fake.HasTarget = false;
-                    ChooseTarget(fake);
-                    dx = fake.TargetX - fake.CurrentX;
-                    dy = fake.TargetY - fake.CurrentY;
+                    fake.HasTarget = false; ChooseTarget(fake);
+                    dx = fake.TargetX - fake.CurrentX; dy = fake.TargetY - fake.CurrentY;
                     distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
                 }
                 int step = Math.Max(1, (int)((long)Math.Max(10, (int)definition.MoveSpeed) * Math.Max(100, definition.MoveIntervalMs) / 1000));
@@ -586,21 +722,16 @@ public sealed class LocalFakePlayerService : BackgroundService
                 }
                 ushort nextX = (ushort)Math.Clamp(fake.CurrentX + moveX, 1, short.MaxValue);
                 ushort nextY = (ushort)Math.Clamp(fake.CurrentY + moveY, 1, short.MaxValue);
-                if (nextX == fake.CurrentX && nextY == fake.CurrentY)
-                {
-                    fake.HasTarget = false;
-                    ChooseTarget(fake);
-                }
+                if (nextX == fake.CurrentX && nextY == fake.CurrentY) { fake.HasTarget = false; ChooseTarget(fake); }
                 else
                 {
-                    byte grid = GridFromDelta(nextX - fake.CurrentX, nextY - fake.CurrentY);
-                    fake.CurrentX = nextX;
-                    fake.CurrentY = nextY;
-                    fake.LastGrid = grid;
+                    fake.LastGrid = GridFromDelta(nextX - fake.CurrentX, nextY - fake.CurrentY);
+                    fake.CurrentX = nextX; fake.CurrentY = nextY; fake.Moving = true;
                     if (nextX == fake.TargetX && nextY == fake.TargetY) fake.HasTarget = false;
                 }
                 fake.NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs);
             }
+            else fake.Moving = false;
         }
         if (definition.ChatEnabled && definition.ChatMessages is { Length: > 0 } messages)
         {
@@ -613,6 +744,25 @@ public sealed class LocalFakePlayerService : BackgroundService
                 fake.NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs);
             }
         }
+    }
+
+    private static void BeginWaypointSegment(RuntimeFake fake, FakeWaypoint[] waypoints, long nowMs)
+    {
+        var target = waypoints[fake.WaypointIndex % waypoints.Length];
+        fake.SegmentFromX = fake.CurrentX;
+        fake.SegmentFromY = fake.CurrentY;
+        fake.SegmentToX = target.X;
+        fake.SegmentToY = target.Y;
+        int dx = target.X - fake.CurrentX, dy = target.Y - fake.CurrentY;
+        double distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+        int pixelsPerSecond = Math.Clamp((int)fake.Definition.PixelsPerSecond, 1, 2000);
+        int duration = Math.Max(1, (int)Math.Round(distance * 1000 / pixelsPerSecond));
+        fake.SegmentStartMs = nowMs;
+        fake.SegmentEndMs = nowMs + duration;
+        fake.SegmentGrid = target.GridDirection is >= 1 and <= 9 ? target.GridDirection : GridFromDelta(dx, dy);
+        fake.LastGrid = fake.SegmentGrid;
+        fake.Moving = distance >= 0.5;
+        fake.Waiting = false;
     }
 
     private void ChooseTarget(RuntimeFake fake)
@@ -638,22 +788,35 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     private static byte GridFromDelta(int dx, int dy)
     {
+        // 小键盘轴（屏幕坐标）：1=左上,2=上,3=右上,4=左,5=停,6=右,7=左下,8=下,9=右下。
         if (dx == 0 && dy == 0) return 5;
         bool right = dx > 0, down = dy > 0;
-        if (dx == 0) return down ? (byte)2 : (byte)8;
+        if (dx == 0) return down ? (byte)8 : (byte)2;
         if (dy == 0) return right ? (byte)6 : (byte)4;
-        return down ? (right ? (byte)3 : (byte)1) : (right ? (byte)9 : (byte)7);
+        return down ? (right ? (byte)9 : (byte)7) : (right ? (byte)3 : (byte)1);
     }
 
-    private RuntimeFake CreateRuntime(FakePlayerDefinition definition, long nowMs) => new()
+    private RuntimeFake CreateRuntime(FakePlayerDefinition definition, long nowMs)
     {
-        Definition = definition,
-        Version = ++_version,
-        CurrentX = definition.X,
-        CurrentY = definition.Y,
-        NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs),
-        NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs)
-    };
+        var runtime = new RuntimeFake
+        {
+            Definition = definition,
+            Version = ++_version,
+            CurrentX = definition.X,
+            CurrentY = definition.Y,
+            NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs),
+            NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs),
+            LastKind = definition.Kind,
+            ShopOpen = definition.Kind == "Disassembler"
+        };
+        if (definition.Kind == "Stroll" && definition.Waypoints is { Length: > 0 } waypoints)
+        {
+            // 立即从起点走向第一个路点。
+            runtime.WaypointIndex = 0;
+            BeginWaypointSegment(runtime, waypoints, nowMs);
+        }
+        return runtime;
+    }
 
     private FakePlayerDefinition Normalize(FakePlayerDefinition input, out ushort id)
     {
@@ -681,13 +844,42 @@ public sealed class LocalFakePlayerService : BackgroundService
         if (input.MoveSpeed is < 10 or > 500) throw new InvalidDataException("假人移动速度须为 10–500");
         if (input.MoveIntervalMs is < 100 or > 10000) throw new InvalidDataException("假人移动间隔须为 100–10000 毫秒");
         if (input.ChatIntervalMs is < 1000 or > 3600000) throw new InvalidDataException("假人聊天间隔须为 1000–3600000 毫秒");
+        string kind = (input.Kind ?? "Stand").Trim();
+        if (kind.Length == 0) kind = "Stand";
+        if (kind is not ("Stand" or "Stroll" or "Disassembler")) throw new InvalidDataException("假人行为须为 Stand、Stroll 或 Disassembler");
+        var waypoints = input.Waypoints ?? [];
+        if (waypoints.Any(point => point is null)) throw new InvalidDataException("假人路点不能为空");
+        if (waypoints.Length > 128) throw new InvalidDataException("每个假人最多配置 128 个路点");
+        if (kind == "Stroll" && waypoints.Length == 0) throw new InvalidDataException("巡街假人至少需要一个路点");
+        if (kind != "Stroll" && waypoints.Length > 0) throw new InvalidDataException("只有巡街假人可以配置路点");
+        if (waypoints.Any(point => point.X == 0 || point.Y == 0 || point.X > short.MaxValue || point.Y > short.MaxValue))
+            throw new InvalidDataException("假人路点坐标须为 1–32767");
+        if (waypoints.Any(point => point.WaitMilliseconds is < 0 or > 3600000)) throw new InvalidDataException("假人路点停留时长须为 0–3600000 毫秒");
+        if (waypoints.Any(point => point.GridDirection > 9)) throw new InvalidDataException("假人路点方向须为 0–9");
+        if (input.PixelsPerSecond is < 1 or > 2000) throw new InvalidDataException("假人巡街速度须为 1–2000 像素/秒");
+        if (input.Speed is < 1 or > 1000) throw new InvalidDataException("假人动作速度须为 1–1000");
+        if (input.MachineLevel is < 1 or > 11) throw new InvalidDataException("分解机等级须为 1–11");
+        if (input.Fee > 0x7FFFFFFF) throw new InvalidDataException("分解机手续费超出范围");
+        if (kind == "Disassembler" && _expertJobs is not null)
+        {
+            var profession = _expertJobs.FindJob(3);
+            if (profession is null || input.MachineLevel > profession.Levels.Max(level => level.Level)
+                || profession.Repairs.All(repair => repair.Level != input.MachineLevel)
+                || profession.MaximumShopFee is not { } maxFee || input.Fee > maxFee)
+                throw new InvalidDataException("分解机等级或手续费超出副职业规则");
+        }
         return input with
         {
             Id = id,
             Name = name,
             ChatMessages = messages,
             EquipmentTemplateIds = equipment,
-            AvatarTemplateIds = avatars
+            AvatarTemplateIds = avatars,
+            Kind = kind,
+            Waypoints = waypoints,
+            PixelsPerSecond = Math.Clamp(input.PixelsPerSecond, (ushort)1, (ushort)2000),
+            Speed = Math.Clamp(input.Speed, (ushort)1, (ushort)1000),
+            MachineLevel = Math.Clamp(input.MachineLevel, (byte)1, (byte)11)
         };
     }
 
@@ -699,6 +891,19 @@ public sealed class LocalFakePlayerService : BackgroundService
         catch (ProtocolException error) { throw new InvalidDataException("假人名字无效：" + error.Message); }
         if (_towns is not null && !_towns.AllowsPosition(definition.Town, definition.Area, definition.Level, definition.X, definition.Y))
             throw new InvalidDataException("当前资源不允许该假人位置（城镇/区域/等级/坐标不可用）");
+        if (_towns is not null)
+        {
+            foreach (var point in definition.Waypoints)
+                if (!_towns.AllowsPosition(definition.Town, definition.Area, definition.Level, point.X, point.Y))
+                    throw new InvalidDataException($"当前资源不允许该假人路点位置（{point.X},{point.Y} 不在城镇可移动区）");
+        }
+        if (definition.Kind == "Disassembler")
+        {
+            if (definition.Town is 0 or > 255 || definition.Area > 255 || LocalTownVisibility.PrivateRoom(definition.Town, definition.Area))
+                throw new InvalidDataException("分解机假人只能放在公共城镇区域");
+            if (_expertJobs is not null && _expertJobs.FindJob(3) is null)
+                throw new InvalidDataException("服务端未加载 3 号分解师副职业目录，无法配置分解机假人");
+        }
         foreach (string message in definition.ChatMessages)
         {
             try { Client110SocialPackets.ChatNotice(3, definition.Id, message); }
@@ -707,7 +912,7 @@ public sealed class LocalFakePlayerService : BackgroundService
         // Mode0 encodes the actor immediately so invalid field combinations fail at configuration time.
         if (_items is not null || (definition.EquipmentTemplateIds?.Length ?? 0) == 0 && (definition.AvatarTemplateIds?.Length ?? 0) == 0)
         {
-            var view = BuildView(definition, checked((byte)definition.ChannelId), definition.X, definition.Y);
+            var view = BuildView(definition, checked((byte)definition.ChannelId), definition.X, definition.Y, definition.Town, definition.Area);
             _ = Client110EntryPackets.Mode0(view);
         }
     }

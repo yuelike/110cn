@@ -128,7 +128,7 @@
           <div class="line wrap"><button class="primary" @click="newFake" :disabled="fakeBusy||!ready">新建假人</button><small v-if="!fakeGlobalEnabled">全局开关关闭时仍可编辑或删除配置，但不会投影到游戏。</small></div>
           <div class="scroll">
             <div class="record" v-for="p of fakePlayers" :key="p.id">
-              <div class="line wrap"><b>{{p.name}} #{{p.id}}</b><span class="pill" :class="{green:p.enabled,red:!p.enabled}">{{p.enabled?'启用':'停用'}}</span><small>频道 {{p.channelId}} · {{p.town}}/{{p.area}} · ({{p.x}},{{p.y}}) · 移动{{p.moveEnabled?'开':'关'}} · 聊天{{p.chatEnabled?'开':'关'}}</small></div>
+              <div class="line wrap"><b>{{p.name}} #{{p.id}}</b><span class="pill" :class="{green:p.enabled,red:!p.enabled}">{{p.enabled?'启用':'停用'}}</span><small>{{({Stand:'站街',Stroll:'巡街',Disassembler:'分解机'})[p.kind||'Stand']}} · 频道 {{p.channelId}} · {{p.town}}/{{p.area}} · ({{p.x}},{{p.y}}) · 移动{{p.moveEnabled||p.kind==='Stroll'?'开':'关'}} · 聊天{{p.chatEnabled?'开':'关'}}</small></div>
               <div class="line end">
                 <button @click="editFake(p)" :disabled="fakeBusy||!ready">编辑</button>
                 <button @click="deleteFake(p)" :disabled="fakeBusy||!ready">删除</button>
@@ -152,8 +152,17 @@
               <label>Y<input type="number" min="1" max="32767" v-model.number="fakeForm.y"></label>
               <label>朝向<input type="number" min="0" max="7" v-model.number="fakeForm.direction"></label>
             </div>
-            <label class="line"><input type="checkbox" v-model="fakeForm.enabled">启用假人</label>
-            <label class="line"><input type="checkbox" v-model="fakeForm.moveEnabled">自动移动</label>
+            <label>行为类型<select v-model="fakeForm.kind"><option v-for="[id,label] of fakeKinds" :key="id" :value="id">{{label}}</option></select></label>
+            <div class="fields" v-if="fakeForm.kind==='Disassembler'">
+              <label>分解机等级（1–11）<input type="number" min="1" max="11" v-model.number="fakeForm.machineLevel"></label>
+              <label>手续费<input type="number" min="0" max="2147483647" v-model.number="fakeForm.fee"></label>
+            </div>
+            <label v-if="fakeForm.kind==='Stroll'">巡街路点（每行一个：X,Y,停留毫秒,方向 0–9；方向 0=自动）<textarea v-model="fakeWaypointsText" rows="4" placeholder="600,240,2000,0&#10;800,240,1500,0"></textarea></label>
+            <div class="fields" v-if="fakeForm.kind==='Stroll'">
+              <label>巡街速度（像素/秒）<input type="number" min="1" max="2000" v-model.number="fakeForm.pixelsPerSecond"></label>
+              <label>动作速度（N546 speed）<input type="number" min="1" max="1000" v-model.number="fakeForm.speed"></label>
+            </div>
+            <label class="line" v-if="fakeForm.kind!=='Stroll'"><input type="checkbox" v-model="fakeForm.moveEnabled">自动随机走动（旧版半径模式，站街/分解机可勾选）</label>
             <div class="fields">
               <label>移动半径<input type="number" min="0" max="2000" v-model.number="fakeForm.moveRadius"></label>
               <label>移动速度<input type="number" min="10" max="500" v-model.number="fakeForm.moveSpeed"></label>

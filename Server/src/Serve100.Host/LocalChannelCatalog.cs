@@ -258,11 +258,11 @@ public sealed class LocalChannelCatalog
             +limits.Groups[2].Value+maxLevel.ToString(CultureInfo.InvariantCulture)+limits.Groups[3].Value;
     }
 
-    public byte[] Directory(Func<ushort,int> actualPort,string advertisedAddress="127.0.0.1",bool client110Bridge=false)
+    public byte[] Directory(Func<ushort,int> actualPort,string advertisedAddress="127.0.0.1",bool client110Bridge=false,Func<ushort,uint>? channelLoad=null)
     {
         ArgumentNullException.ThrowIfNull(actualPort);
         var source=client110Bridge?_entries110:_entries100;
-        var channels=source.Select(channel=>new ChannelDirectoryView(channel.Id,checked((uint)actualPort(channel.Id)))).ToArray();
+        var channels=source.Select(channel=>new ChannelDirectoryView(channel.Id,checked((uint)actualPort(channel.Id)),500,Math.Min(500,channelLoad?.Invoke(channel.Id)??0))).ToArray();
         return client110Bridge
             ? Client110ChannelDirectoryPackets.Directory(channels,advertisedAddress,Client110ChannelDirectoryPackets.DefaultServerGroup)
             : ChannelDirectoryPackets.Directory(channels,advertisedAddress);

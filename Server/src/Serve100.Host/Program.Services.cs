@@ -56,7 +56,8 @@ public static partial class Program
                 sp.GetRequiredService<ILocalWeiyangAssetCatalog>()));
             builder.Services.AddSingleton(sp=>new LocalFakePlayerService(root,sp.GetRequiredService<LocalPlayerConnections>(),
                 sp.GetService<ILocalTownRoutes>(),sp.GetService<ILogger<LocalFakePlayerService>>(),
-                items:sp.GetService<ILocalItemTemplates>(), commerce:sp.GetService<LocalCommerceCatalog>()));
+                items:sp.GetService<ILocalItemTemplates>(), commerce:sp.GetService<LocalCommerceCatalog>(),
+                templates:sp.GetService<ILocalCharacterTemplates>(), expertJobs:sp.GetService<ILocalExpertJobCatalog>()));
             builder.Services.AddSingleton<IHostedService>(sp=>sp.GetRequiredService<LocalFakePlayerService>());
             builder.Services.AddSingleton(sp=>
             {
@@ -544,7 +545,8 @@ public static partial class Program
                 adventureDirectory:sp.GetRequiredService<LocalAdventureDirectory>(),
                 aradConquest:sp.GetRequiredService<LocalAradConquestCatalog>(),
                 client110AutoResumeOrdinaryDungeon:options.Client110AutoResumeOrdinaryDungeon,
-                relaxedClient110Channels:bridge110&&!options.Client110StrictEndgameGates));
+                relaxedClient110Channels:bridge110&&!options.Client110StrictEndgameGates,
+                channelLoad:id=>sp.GetService<LocalFakePlayerService>()?.ChannelLoad(id)??0));
             builder.Services.AddSingleton(sp=>new LocalDeathLifecycle(sp.GetRequiredService<LocalEntryModule>(),sp.GetRequiredService<ILocalOculusCatalog>(),
                 dropSource:gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalDungeonDropCatalog>():null,
                 maximumConnections:options.MaximumConnections,raids:sp.GetService<LocalBlackExileModule>(),

@@ -63,8 +63,9 @@ createApp({
     const opsKind=ref('RestoreFatigue'),contractType=ref(22),contractDays=ref(30),mailIds=ref(''),forceDelete=ref(false),wallet=ref({ceraDelta:0,goldDelta:0,coinDelta:0});
     const audit=ref({total:0,entries:[]}),auditOffset=ref(0),auditLimit=50,auditLoading=ref(false),auditFilters=ref({account:'',action:'',q:''});
     const fakePlayers=ref([]),fakeLoading=ref(false),fakeBusy=ref(false),fakeEditing=ref(false),fakeGlobalEnabled=ref(true),fakeGlobalBusy=ref(false);
-    const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000,equipmentTemplateIds:[],avatarTemplateIds:[]});
-    const fakeEquipText=ref(''),fakeAvatarText=ref('');
+    const fakeBlank=()=>({id:0,name:'',job:0,level:110,growType:0x33,channelId:19,town:38,area:0,x:520,y:230,direction:5,enabled:true,moveEnabled:true,moveRadius:120,moveSpeed:100,moveIntervalMs:400,chatEnabled:true,chatMessages:[],chatIntervalMs:15000,equipmentTemplateIds:[],avatarTemplateIds:[],kind:'Stand',waypoints:[],pixelsPerSecond:120,speed:100,machineLevel:1,fee:0});
+    const fakeEquipText=ref(''),fakeAvatarText=ref(''),fakeWaypointsText=ref('');
+    const fakeKinds=[['Stand','站街（固定坐标）'],['Stroll','巡街（按路点移动）'],['Disassembler','分解机（站街开店）']];
     const fakeEquipPresets=[['全套吞噬本源+毕业防具',[101001075,100090827,100190750,100140804,100240752,100290786,100313427,100301703,100323297,100345839,100353982,100390894]],['100级明慧套',[101000849,100050867,100150738,100100768,100200712,100250730,100312764,100301054,100322643,100345170,100353331,100390258]],['最高天套',[101000856,100050885,100150756,100100786,100200730,100250748,100312830,100301120,100322709,100345236,100353397,100390324]],['仅武器',[101001075]]];
     const fakeAvatarPresets=[['无额外装扮',[]],['鬼剑士默认套',[39278,39400,40600,41000,41800,42200]],['格斗家默认套',[43400,44600,45000,45800,46200]],['神枪手默认套',[47400,48426,48600,49000,49800,50200]],['魔法师默认套',[51265,51400,52600,53000,53800,54200]],['光职者默认套',[55400,55820,56600,57000,57800,58200]],['暗夜使者默认套',[1720000,1730000,1750000,1760000,1770000,1790000,1800000]]];
     const fakeForm=ref(fakeBlank()),fakeMessagesText=ref(''),fakeSayId=ref(0),fakeSayText=ref('');
@@ -283,6 +284,7 @@ ${a.note}`))return;
       fakeMessagesText.value=(fakeForm.value.chatMessages||[]).join('\n');
       fakeEquipText.value=fakeForm.value.equipmentTemplateIds.join(', ');
       fakeAvatarText.value=fakeForm.value.avatarTemplateIds.join(', ');
+      fakeWaypointsText.value=(fakeForm.value.waypoints||[]).map(w=>`${w.x},${w.y},${w.waitMilliseconds??0},${w.gridDirection??0}`).join('\n');
       fakeSayId.value=p?p.id:0;
       error.value='';info.value='';
     }
@@ -300,7 +302,9 @@ ${a.note}`))return;
       const parseIds=(text,label)=>{const arr=String(text||'').split(/[\s,，]+/).filter(Boolean).map(x=>Number(x));if(arr.some(x=>!Number.isSafeInteger(x)||x<=0||x>4294967295))throw Error(label+'模板 ID 无效');return [...new Set(arr)]};
       let eqIds,avIds;
       try{eqIds=parseIds(fakeEquipText.value,'装备');avIds=parseIds(fakeAvatarText.value,'装扮')}catch(e){fail(e);return}
-      const payload={...f,name,chatMessages:messages,id:Number(f.id)||0,job:Number(f.job),level:Number(f.level),growType,channelId:Number(f.channelId),town:Number(f.town),area:Number(f.area),x:Number(f.x),y:Number(f.y),direction:Number(f.direction),moveRadius:Number(f.moveRadius),moveSpeed:Number(f.moveSpeed),moveIntervalMs:Number(f.moveIntervalMs),chatIntervalMs:Number(f.chatIntervalMs),enabled:!!f.enabled,moveEnabled:!!f.moveEnabled,chatEnabled:!!f.chatEnabled,equipmentTemplateIds:eqIds,avatarTemplateIds:avIds};
+      const waypoints=String(fakeWaypointsText.value||'').split(/\n/).map(x=>x.trim()).filter(Boolean).map((line,i)=>{const parts=line.split(/[\s,，]+/).filter(Boolean);if(parts.length<2)throw Error(`路点第 ${i+1} 行格式应为 X,Y[,等待毫秒[,方向]]`);const [x,y,w,g]=parts.map(Number);if(![x,y,w??0,g??0].every(Number.isFinite)||x<=0||y<=0||x>32767||y>32767||(w??0)<0||(w??0)>3600000||(g??0)<0||(g??0)>9)throw Error(`路点第 ${i+1} 行数值超出范围`);return {x:Math.round(x),y:Math.round(y),waitMilliseconds:Math.round(w??0),gridDirection:Math.round(g??0)}});
+      if(f.kind==='Stroll'&&!waypoints.length){fail(Error('巡街假人至少需要一个路点，例如 600,240,2000,0'));return}
+      const payload={...f,name,chatMessages:messages,id:Number(f.id)||0,job:Number(f.job),level:Number(f.level),growType,channelId:Number(f.channelId),town:Number(f.town),area:Number(f.area),x:Number(f.x),y:Number(f.y),direction:Number(f.direction),moveRadius:Number(f.moveRadius),moveSpeed:Number(f.moveSpeed),moveIntervalMs:Number(f.moveIntervalMs),chatIntervalMs:Number(f.chatIntervalMs),enabled:!!f.enabled,moveEnabled:!!f.moveEnabled,chatEnabled:!!f.chatEnabled,equipmentTemplateIds:eqIds,avatarTemplateIds:avIds,kind:f.kind||'Stand',waypoints,pixelsPerSecond:Number(f.pixelsPerSecond)||120,speed:Number(f.speed)||100,machineLevel:Number(f.machineLevel)||1,fee:Number(f.fee)||0};
       fakeBusy.value=true;error.value='';info.value='';
       try{
         const data=await api('fake-player',payload);
@@ -321,7 +325,7 @@ ${a.note}`))return;
         const data=await api('fake-player/delete',{characterId:p.id});
         fakePlayers.value=data.players||[];
         tell('已删除假人 '+p.name);
-        if(fakeSayId.value===p.id){fakeSayId.value=0;fakeEditing.value=false;fakeForm.value=fakeBlank();fakeMessagesText.value=''}
+        if(fakeSayId.value===p.id){fakeSayId.value=0;fakeEditing.value=false;fakeForm.value=fakeBlank();fakeMessagesText.value='';fakeWaypointsText.value='';fakeEquipText.value='';fakeAvatarText.value=''}
         if(page.value==='audit')loadAudit(0);
       }catch(e){fail(e)}
       finally{fakeBusy.value=false}
@@ -572,6 +576,6 @@ ${a.note}`))return;
       activities,activitiesLoading,activityFilter,activityBusy,hotActivities,shownActivities,loadActivities,toggleActivity,
       opsKind,contractType,contractDays,mailIds,forceDelete,wallet,contractTypes,
       audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl,
-      charPages,needsCharacter,fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeGlobalEnabled,fakeGlobalBusy,toggleFakeGlobal,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeEquipText,fakeAvatarText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
+      charPages,needsCharacter,fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeGlobalEnabled,fakeGlobalBusy,toggleFakeGlobal,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeKinds,fakeEquipText,fakeAvatarText,fakeWaypointsText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
   }
 }).mount('#app');

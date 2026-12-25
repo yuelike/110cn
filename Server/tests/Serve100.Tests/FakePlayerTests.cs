@@ -16,6 +16,7 @@ internal static class FakePlayerTests
         yield return ("Fake player GM admin saves lists speaks and deletes without touching real player sessions", AdminOperations);
         yield return ("Fake player movement stays inside radius and grid codes remain valid", MovementBounds);
         yield return ("Fake player global switch stops projection removes seen actors persists and blocks speech", GlobalSwitch);
+        yield return ("Fake player guide kinds: stroll N546 waypoints, disassembler N525/N526 and channel load", GuideKinds);
     }
 
     private sealed record Publish(LocalAccountSnapshot Account, LocalChannelState Channel) : SessionCommand;
@@ -143,7 +144,7 @@ internal static class FakePlayerTests
         await service.TickAsync();
         Check.Equal(2, viewer.Frames.Count);
         Check.Equal(LocalEntryPackets.RosterOpcode, viewer.Frames[0].Opcode);
-        Check.Equal(LocalEntryPackets.AreaOpcode, viewer.Frames[1].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, viewer.Frames[1].Opcode);
         var mode0 = viewer.Frames[0].Body;
         Check.Equal((byte)0, mode0[0]);
         Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(mode0.AsSpan(1)));
@@ -152,17 +153,18 @@ internal static class FakePlayerTests
         bool hasId = false;
         for (int i = 0; i + 1 < mode0.Length; i++) if (BinaryPrimitives.ReadUInt16LittleEndian(mode0.AsSpan(i)) == fake.Id) { hasId = true; break; }
         Check.True(hasId, "Mode0 must carry fake actor id");
-        var area = viewer.Frames[1].Body;
-        Check.Equal(fake.Id, BinaryPrimitives.ReadUInt16LittleEndian(area));
-        Check.Equal((uint)38, BinaryPrimitives.ReadUInt32LittleEndian(area.AsSpan(2)));
-        Check.Equal((uint)0, BinaryPrimitives.ReadUInt32LittleEndian(area.AsSpan(6)));
+        var townSnapshot = viewer.Frames[1].Body;
+        Check.Equal((uint)38, BinaryPrimitives.ReadUInt32LittleEndian(townSnapshot));
+        Check.Equal((uint)0, BinaryPrimitives.ReadUInt32LittleEndian(townSnapshot.AsSpan(4)));
+        Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(townSnapshot.AsSpan(8)));
+        Check.Equal(fake.Id, BinaryPrimitives.ReadUInt16LittleEndian(townSnapshot.AsSpan(10)));
         viewer.Frames.Clear();
         await service.TickAsync();
         Check.Equal(0, viewer.Frames.Count); // no duplicate enter frames
         nowMs += 600;
         await service.TickAsync();
         Check.Equal(1, viewer.Frames.Count);
-        Check.Equal(LocalEntryPackets.PositionOpcode, viewer.Frames[0].Opcode);
+        Check.Equal(Client110SocialPackets.MotionNoticeOpcode, viewer.Frames[0].Opcode);
         Check.Equal(fake.Id, BinaryPrimitives.ReadUInt16LittleEndian(viewer.Frames[0].Body));
         Check.True(viewer.Frames[0].Body[6] is >= 1 and <= 9 and not 5);
         Check.Equal((ushort)100, BinaryPrimitives.ReadUInt16LittleEndian(viewer.Frames[0].Body.AsSpan(7)));
@@ -309,7 +311,7 @@ internal static class FakePlayerTests
         await reloaded.TickAsync();
         Check.Equal(2, viewer.Frames.Count);
         Check.Equal(LocalEntryPackets.RosterOpcode, viewer.Frames[0].Opcode);
-        Check.Equal(LocalEntryPackets.AreaOpcode, viewer.Frames[1].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, viewer.Frames[1].Opcode);
         viewer.Frames.Clear();
         var sayOn = await reloaded.SayReplyAsync(fake.Id, "重新开启后说话", default);
         Check.Equal("Ok", sayOn.Status);
@@ -319,6 +321,57 @@ internal static class FakePlayerTests
         var unchanged = reloaded.SetGlobalEnabledReply(true);
         Check.Equal("Ok", unchanged.Status);
         Check.True(unchanged.FakePlayersEnabled ?? false);
+    }
+
+    private static async Task GuideKinds()
+    {
+        long nowMs = 1_800_000_000_000;
+        var clock = () => DateTimeOffset.FromUnixTimeMilliseconds(nowMs);
+        string root = Root("kinds");
+        await using var players = new LocalPlayerConnections(8);
+        await using var viewer = new Viewer();
+        await viewer.InitializeAsync("cloud:1", 201, "真人甲", 19, 38, 0);
+        players.Register(viewer.Session);
+        viewer.Binding = players.BindAuthenticated(viewer.Session, TransportKind.Game, "cloud:1", 19,
+            (raw, guard, token) => { token.ThrowIfCancellationRequested(); if (guard?.Invoke() == false) throw new OperationCanceledException("stale"); viewer.Frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; }, () => { });
+        players.Admit(viewer.Binding);
+        var service = Service(root, players, new LooseTownRoutes(), clock);
+        var stroll = service.Set(Sample("巡街甲", 19, 38, 0, 520, 230) with { Kind = "Stroll", MoveEnabled = false, ChatEnabled = false, PixelsPerSecond = 100, Speed = 100, Waypoints = [new(620, 230, 1000, 0), new(620, 330, 500, 0)] });
+        var shop = service.Set(Sample("分解机乙", 19, 38, 0, 700, 230) with { Kind = "Disassembler", MoveEnabled = false, ChatEnabled = false, MachineLevel = 1, Fee = 100 });
+        await service.TickAsync();
+        Check.Equal(4, viewer.Frames.Count); // 2 Mode0 + 1 shared N24 + N525
+        Check.Equal(LocalEntryPackets.RosterOpcode, viewer.Frames[0].Opcode);
+        Check.Equal(LocalEntryPackets.RosterOpcode, viewer.Frames[1].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, viewer.Frames[2].Opcode);
+        Check.Equal(LocalExpertJobShopPackets.OpenedOpcode, viewer.Frames[3].Opcode);
+        // N24 carries both actors: count=2, ids include both.
+        var town = viewer.Frames[2].Body;
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(town.AsSpan(8)));
+        Check.Equal(stroll.Id, BinaryPrimitives.ReadUInt16LittleEndian(town.AsSpan(10)));
+        Check.Equal(shop.Id, BinaryPrimitives.ReadUInt16LittleEndian(town.AsSpan(19)));
+        viewer.Frames.Clear();
+        // Advance 500ms: half way to first waypoint (100 px at 100px/s => 50 px), N546 motion for stroll.
+        nowMs += 500;
+        await service.TickAsync();
+        var motion = viewer.Frames.Single(p => p.Opcode == Client110SocialPackets.MotionNoticeOpcode);
+        Check.Equal(stroll.Id, BinaryPrimitives.ReadUInt16LittleEndian(motion.Body));
+        Check.Equal((ushort)570, BinaryPrimitives.ReadUInt16LittleEndian(motion.Body.AsSpan(2)));
+        Check.Equal((ushort)230, BinaryPrimitives.ReadUInt16LittleEndian(motion.Body.AsSpan(4)));
+        Check.Equal((byte)6, motion.Body[6]);
+        Check.Equal((ushort)100, BinaryPrimitives.ReadUInt16LittleEndian(motion.Body.AsSpan(7)));
+        // Channel load counts enabled bots in channel 19.
+        Check.Equal((uint)2, service.ChannelLoad(19));
+        Check.Equal((uint)0, service.ChannelLoad(11));
+        // Disable stroll and global? Disabling single fake removes it with N6 while shop stays.
+        viewer.Frames.Clear();
+        service.Set(stroll with { Enabled = false });
+        await service.TickAsync();
+        Check.True(viewer.Frames.Any(p => p.Opcode == 6 && BinaryPrimitives.ReadUInt16LittleEndian(p.Body) == stroll.Id));
+        viewer.Frames.Clear();
+        service.Delete(shop.Id);
+        await service.TickAsync();
+        Check.True(viewer.Frames.Any(p => p.Opcode == LocalExpertJobShopPackets.ClosedOpcode && BinaryPrimitives.ReadUInt16LittleEndian(p.Body) == shop.Id));
+        Check.True(viewer.Frames.Any(p => p.Opcode == 6 && BinaryPrimitives.ReadUInt16LittleEndian(p.Body) == shop.Id));
     }
 
     private sealed class LooseTownRoutes : ILocalTownRoutes

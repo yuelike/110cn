@@ -10,8 +10,9 @@ namespace Serve100.Host;
 /// <summary>Wire adaptation only. All account/character state is published by the existing session owner.</summary>
 public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScript, Func<int> gamePort,
     LocalChannelCatalog? channels=null,Func<int,int>? channelPort=null,bool raidLobbies=false,LocalAdventureDirectory? adventureDirectory=null,
-    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false) : IConnectionLifecycle, IDisposable
+    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false,Func<ushort,uint>? channelLoad=null) : IConnectionLifecycle, IDisposable
 {
+    private readonly Func<ushort,uint>? _channelLoad=channelLoad;
     internal static bool IsLateClient110PartyLeave(RouteContext context,uint raw,LocalAccountSnapshot? account)
         =>context.Client110Bridge&&raw==0&&account is {Phase:LocalEntryPhase.CharacterList,Selected:null}
             &&LocalEntryRules.Owns(account,context.Session.Id);
@@ -1042,7 +1043,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             else
             {
                 opcode=18;
-                byte[] directory=module._channels?.Directory(id=>module._channelPort(id),context.AdvertisedAddress,context.Client110Bridge)
+                byte[] directory=module._channels?.Directory(id=>module._channelPort(id),context.AdvertisedAddress,context.Client110Bridge,module._channelLoad)
                     ??(context.Client110Bridge
                         ?Client110ChannelDirectoryPackets.Directory([new(19,checked((uint)module._gamePort()))],context.AdvertisedAddress)
                         :ChannelDirectoryPackets.Directory([new(19,checked((uint)module._gamePort()))],context.AdvertisedAddress));

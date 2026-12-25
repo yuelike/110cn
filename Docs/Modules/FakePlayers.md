@@ -25,11 +25,11 @@
 | 时机 | 通知 | 内容 |
 | --- | --- | --- |
 | 玩家进入可见场景，或假人被新建/启用/修改场景 | `N2 Mode0`（class 0 opcode 2）+ `N23 Area`（class 0 opcode 23） | 角色外观（名字/职业/等级/GrowType/基础属性/坐标/穿戴装备与装扮摘要，武器含强化等级），N2 在前、N23 在后；与真实玩家城镇入场帧一致 |
-| 假人移动 | `N22`（class 0 opcode 22） | `U16(id)+U16(x)+U16(y)+U8(grid 1..9)+U16(speed)`，每次 tick 更新到最新坐标 |
+| 假人移动 | `N546 MotionNotice`（class 0 opcode 546） | `U16(id)+U16(x)+U16(y)+U8(grid 1..9)+U16(speed)+...`，位置/朝向变化时发送 |
 | 假人自动说话或 GM 指令立即说话 | `N12`（class 0 opcode 12） | `Client110SocialPackets.ChatNotice(kind=3 区域聊天, actorId, message)` |
 | 玩家切场景/频道，或假人被停用、删除、改场景 | `N6`（class 0 opcode 6） | `LocalSocialPresencePackets.Remove(id)` |
 
-- 假人不广播 `N546` 动作状态（`MotionNotice` 仅保留给真实玩家的 C623），移动只用 N22 连续坐标推演；grid 由坐标增量映射为 1–9（5 为停步，斜向 1/3/7/9，水平 4/6，垂直 2/8），与客户端方向/轴向约定一致。
+- 假人移动使用 `N546 MotionNotice` 广播（与指南一致）；grid 由坐标增量按小键盘轴映射为 1–9（5 为停步，斜向 1/3/7/9，水平 4/6，垂直 2/8）。
 - 没有可见真实玩家时 tick 只推进内存位置/聊天，不产生任何网络帧；不会阻塞真实玩家请求，所有投递带 750ms 超时并忽略陈旧/离线连接。
 - 自动聊天按配置的 `chatMessages` 循环，每 `chatIntervalMs` 产生一条；首次聊天在启用后一个间隔触发。GM 立即说话即时投递一次，不计入自动循环索引。
 
@@ -47,9 +47,30 @@
 
 后端仅 `110CN` 模式开放，接口在 GM Web（默认 `http://127.0.0.1:17871/gm110/`）的 `/api/s9a1/fake-players`、`/api/s9a1/fake-player`、`/api/s9a1/fake-player/delete`、`/api/s9a1/fake-player/say`、`/api/s9a1/fake-player/global`，经 `GmGatewayBridge`（`OperatorAllAccounts` 权限）转发给游戏服务端的 `LocalGmOperatorService` 管理命令 `fake-players`、`fake-player-set`、`fake-player-delete`、`fake-player-say`、`fake-players-enabled`。每次保存/删除/说话/切换全局开关都会写入 GM Web 审计（`FakePlayer`/`FakePlayerDelete`/`FakePlayerSay`/`FakePlayerGlobal`）。`GET /api/s9a1/fake-players` 及保存/删除/全局开关响应都带 `enabled` 布尔值表示全局开关当前状态。
 
+## 按《城镇假人与云网关部署指南》对齐的行为
+
+- **投影协议改为普通城镇契约 `N2 Mode0 + N24 TownSnapshot`**：首次对某观察者可见时先发该假人的 `N2 Mode0`（角色外观/穿戴/真实 PVF 属性），随后发一次覆盖本 tick 全部可见假人的 `N24 TownSnapshot`（`U32(town)+U32(area)+U16(count)+count*[U16(id)+U16(x)+U16(y)+U8(direction)+U8(areaState)+U8(1)]`）。指南明确记录仅发 N2+N23 时客户端不渲染，因此不再使用 N23/N22。
+- **移动改发 `N546 MotionNotice`**（opcode 546，15B：`U16(id)+U16(x)+U16(y)+U8(grid)+U16(speed)+U8(0)+U16(0)+U8(0)+U16(0)`），`grid` 按小键盘轴：1 左上、2 上、3 右上、4 左、5 停、6 右、7 左下、8 下、9 右下。入场 tick 已由 N24 带出位置，不重复发 N546。
+- **三种行为 Kind**：
+  - `Stand`：固定坐标站街（入场 N2+N24）；如勾选旧版「自动随机走动」则继续在半径内随机走动并改用 N546 广播。
+  - `Stroll`：按 `waypoints[]` 路点循环巡街，坐标在两点间线性插值，`pixelsPerSecond` 控制移动速度，到点停留 `waitMilliseconds` 后前往下一路点；`gridDirection=0` 自动按位移方向计算，1–9 可覆盖朝向。
+  - `Disassembler`：站街并在入场后向同场景观察者下发 `N525 Opened`（分解机开启，含等级/手续费/坐标），不再可见时先 `N526 Closed` 再 `N6`；配置校验要求本服加载 3 号分解师副职业目录且等级/手续费符合规则。
+- **真人占位抑制**：投影前收集当前所有真实在线角色的角色 ID；若某假人 ID 与任一在线真人角色 ID 相同，则对该观察者隐藏该假人，避免两个 actor 抢同一 ID。
+- **观察者位置跟随 live 坐标**：若存在 `LocalTownLivePosition` 且与账号匹配，按其 Town/Area 判断可见性，区域切换后立刻跟随；仍在副本内、未 TownReady 或处于私人房间 38/1 的玩家不投影。
+- **频道目录「人气」**：`LocalChannelCatalog.Directory` 的频道负载 = 该频道已启用假人数（全局开启时）+ 0（真实在线人数由既有频道状态承载），封顶 500；仅影响频道目录显示，不创建任何可登录/可入队会话。
+- **真实 PVF 属性**：生产 DI 注入 `ILocalCharacterTemplates`，按假人职业取真实角色模板生成 92 字节属性块；无模板资源的离线测试环境回退到内置基础属性。
+- **GM 网页**：在线假人编辑表单新增「行为类型」、巡街路点（每行 `X,Y,停留毫秒,方向`）、巡街速度、动作速度、分解机等级/手续费；列表显示行为类型。
+
+### 与指南的差异及尚未实现项
+
+- 指南的独立 `--bot-console`（18111 端口、`config/townbots.json`）网页在本仓库改为集成到现有 GM 管理台 110「在线假人」页，配置仍保存在 `Server/runtime/fake-players.json`，由 GM 网页直接管理并带全局开关；没有另起第二个网页进程。
+- 指南中「拍卖买手 `AuctionBuyers`」需要复用已存在、离线、未选角的真实账号走双边拍卖事务；本仓库现有社交/拍卖事务要求参与者在库中可读取并经过完整 proof 校验，本次未接入该买手机制，`AuctionBuyers` 字段未启用。
+- 指南中「玩家点击假人分解机走真实分解事务」需要让 `LocalExpertJobShopModule` 的进入/服务路由识别虚拟分解师身份并写入真实资产事务；本次实现了假人分解机的 N525/N526 投影与配置校验，尚未接入点击后的真实分解结算（当前仅为可见的分解机招牌，不能实际分解装备）。
+- 云直连网关 `CloudLauncher/Deployment110`、`HF100.CloudGateway`、`Launcher110` 属于独立部署套件，本次只改假人服务端投影与 GM 管理台，未改动/部署云网关。
+
 ## 验证与边界
 
-- 自动测试 `FakePlayerTests` 覆盖配置校验与重载、同场景 N2+N23 入场、N22 移动、N12 聊天、私人房间/跨频道不投递、删除发 N6、GM 管理命令保存/列表/立即说话/删除、移动半径与 grid 合法性，以及全局开关关闭时向已投影玩家发 N6、停止移动/自动聊天/手动发言、重启保持关闭、重新开启后恢复入场和发言、GM 管理命令切换全局开关。
+- 自动测试 `FakePlayerTests` 覆盖配置校验与重载、同场景 N2 Mode0+N24 TownSnapshot 入场、N546 移动、N12 聊天、私人房间/跨频道不投递、删除发 N6、GM 管理命令保存/列表/立即说话/删除、移动半径与 grid 合法性、全局开关行为，以及 Stand/Stroll/Disassembler 三种 Kind（路点线性插值与停留、N525/N526 分解机开关、N24 共享快照含多 actor、频道负载统计）。
 - 该功能不改变真实玩家存档、任务、技能、资产、登录/选角流程；假人不是可交易/可组队/可攻击实体，不进入排行榜、好友、邮件、公会或数据库角色目录。
 - 假人的装备与装扮只是 Mode0 外观投影，不存在于任何账号/背包/存档中，也不能被交易、强化或拾取；装备属性/技能不影响假人（假人不会战斗）。客户端实际渲染的职业模型、装备外观、装扮层次和移动动画由用户游戏内验收。
 - 客户端画面（名字渲染、移动动画、聊天显示）由用户游戏内验收；代码测试只验证服务端协议字节、投递范围与 GM 接口。
