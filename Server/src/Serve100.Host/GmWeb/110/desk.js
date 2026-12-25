@@ -574,4 +574,4 @@ ${a.note}`))return;
       audit,auditOffset,auditLimit,auditLoading,auditFilters,auditLabels,loadAudit,auditCsvUrl,
       charPages,needsCharacter,fakePlayers,fakeLoading,fakeBusy,fakeEditing,fakeGlobalEnabled,fakeGlobalBusy,toggleFakeGlobal,fakeForm,fakeMessagesText,fakeSayId,fakeSayText,fakeChannels,fakeJobs,fakeEquipText,fakeAvatarText,fakeEquipPresets,fakeAvatarPresets,loadFakePlayers,editFake,newFake,saveFake,deleteFake,sayFake};
   }
-}).mount('#desk');
+}).mount('#app');

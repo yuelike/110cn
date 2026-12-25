@@ -18,7 +18,7 @@
     <label v-if="value.qualityPercent!=null">品级 %<input type="number" min="0" max="100" v-model.number="value.qualityPercent"></label>
   </div>
 </template>
-<div id="desk" v-cloak :class="{'no-rail':!needsCharacter}">
+<div id="app"><div id="desk" v-cloak :class="{'no-rail':!needsCharacter}">
   <nav>
     <div class="brand"><svg viewBox="0 0 40 44"><path d="M20 2 38 12 38 32 20 42 2 32 2 12Z M10 16 20 10 30 16 20 22Z M10 16v11l10 6 10-6V16 M20 22v11"/></svg>110CN <small>GM</small></div>
     <p>运营工作台</p>
@@ -397,6 +397,7 @@
       <div class="line end"><button @click="dialog=null">取消</button><button class="primary" :disabled="!confirm||busy" @click="submit">确认执行</button></div>
     </section>
   </div>
+</div>
 </div>
 </body>
 </html>
