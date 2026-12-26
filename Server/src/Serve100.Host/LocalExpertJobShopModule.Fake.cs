@@ -21,20 +21,29 @@ public sealed partial class LocalExpertJobShopModule
         await gate.WaitAsync(token);
         try
         {
-            Require(Eligible(context,context.Session.Snapshot),"Profession service requires a living town owner");
-            var account=Account(context.Session.Snapshot);
+            // Reserve the customer's single session owner for the whole durable read, plan,
+            // prepare and commit. This is the same ownership model as the real shop service:
+            // movement/position saves cannot publish a new revision between planning and commit.
+            await using var owners=await LocalSocialOwners.AcquireAsync([context],token);
+            var reserved=owners.Snapshot(context);
+            Require(Eligible(context,reserved),"Profession service requires a living town owner");
+            var account=Account(reserved);
             Require(LocalEntryRules.Owns(account,context.Session.Id)&&account.Selected is not null,"Profession service requires the current owner");
             Require(fakePlayers.TryGetDisassembler(context,owner,out var fake),"Profession service stall is unavailable");
             Require(fake.ChannelId==context.ChannelId,"Profession stall owner is not uniquely available in this area");
             var selected=account.Selected!;
-            LocalFakePlayerService.FakeViewerPlace(context.Session.Snapshot,account,out ushort viewerTown,out ushort viewerArea);
-            var visit=context.Session.Snapshot.Get<LocalFakeDisassemblerVisit>();
+            LocalFakePlayerService.FakeViewerPlace(reserved,account,out ushort viewerTown,out ushort viewerArea);
+            var visit=reserved.Get<LocalFakeDisassemblerVisit>();
             Require(visit is {Active:true}&&visit.Owner==context.Session.Id&&visit.Epoch==account.Epoch
                 &&visit.Character==selected.Id&&visit.Keeper==owner&&visit.FakeVersion==fake.Version
                 &&visit.ShopId==fake.ShopId&&visit.Fee==fake.Fee&&visit.ChannelId==context.ChannelId
                 &&visit.Town==viewerTown&&visit.Area==viewerArea,
                 "Profession service requires the current quoted stall");
-            var before=Assets(context.Session.Snapshot);
+            // Movement/position saves advance the character revision without touching the published
+            // LocalAssetsSnapshot. Always read durable committed inventory; a cached snapshot is only
+            // a read hint when its revision is still current for this account.
+            var cached=reserved.Get<LocalAssetsSnapshot>();
+            var before=await assets.ReadAssetsAsync(account,cached?.Current(account)==true?cached:null,token);
             LocalAssetsRules.Validate(before,account);
             var definition=fake.MachineLevel is >=1 and <=11
                 ?new LocalExpertJobState(3,Math.Max((byte)1,fake.MachineLevel),0,fake.Durability,ImmutableHashSet<uint>.Empty){MachineLevel=fake.MachineLevel}
@@ -75,7 +84,7 @@ public sealed partial class LocalExpertJobShopModule
             var buyerNext=ReferenceEquals(buyerProfile,selected.Gameplay)?selected:selected with {Gameplay=buyerProfile};
             var next=LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),grants.ToImmutableArray(),new(Gold:-fee),
                 receipt:null,nextCharacter:buyerNext,preferQuickSlots:true,debitTime:at);
-            var scene=LocalChannelTownScene.CaptureTown(context.Session.Snapshot,context.Session.Id,account);
+            var scene=LocalChannelTownScene.CaptureTown(reserved,context.Session.Id,account);
             using var write=await assets.PrepareInventoryChangeAsync(account,before,buyerNext,next,LocalInventoryAction.Disassemble,scene,token);
             var proposedAccount=write.ProposedAccount;
             var proposedAssets=write.ProposedAssets;
@@ -91,9 +100,7 @@ public sealed partial class LocalExpertJobShopModule
                     Client110GrowthPackets.CustomOptionCollectionNotice(
                         LocalCustomOptionCollectionRules.ToNoticeGroups(proposedAccount.Selected?.Gameplay)),packet.Sequence)
                 :null;
-            await using var owners=await LocalSocialOwners.AcquireAsync([context],token);
-            Require(Eligible(context,owners.Snapshot(context))&&ReferenceEquals(owners.Snapshot(context).Get<LocalAssetsSnapshot>(),before)
-                &&owners.Snapshot(context).Get<LocalFakeDisassemblerVisit>() is {Active:true} latest
+            Require(Eligible(context,reserved)&&reserved.Get<LocalFakeDisassemblerVisit>() is {Active:true} latest
                 &&latest.FakeVersion==fake.Version&&latest.ShopId==fake.ShopId&&fakePlayers.IsDisassemblerAvailable(context,owner,fake.Version,fake.ShopId),
                 "Profession service location changed before commit");
             var effects=new Dictionary<GameSession,CommandEffect>{{context.Session,Effect("Served",proposedAccount,proposedAssets)}};

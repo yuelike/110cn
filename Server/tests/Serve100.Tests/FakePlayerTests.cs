@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging.Abstractions;
 using Serve100.Game;
@@ -473,9 +473,16 @@ internal static class FakePlayerTests
         public int CommitCount { get; set; }
         public Exception? PrepareFailure { get; set; }
         public LocalChannelTownScene? LastScene { get; private set; }
+        public int ReadCalls { get; private set; }
+        public LocalAssetsSnapshot? LastReadPrevious { get; private set; }
         public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => ReadAssetsAsync(expected, null, token);
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot? previous, CancellationToken token)
         {
-            if (!LocalAssetsRules.SameAccountFacts(expected, Account)) throw new LocalEntryLeaseException();
+            ReadCalls++;
+            LastReadPrevious = previous;
+            if (!LocalAssetsRules.SameAccountFacts(expected, Account) || !Assets.Current(expected))
+                throw new LocalEntryLeaseException();
             return Task.FromResult(Assets);
         }
         public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
@@ -810,13 +817,26 @@ internal static class FakePlayerTests
         Check.Equal((ushort)297, quote1.Durability);
         Check.True(preparedIds.Contains(equipment.TemplateId));
         var sharedIds = products1.Select(row => row.InstanceId).ToArray();
+        // Movement/position saves advance the character revision while the published asset
+        // snapshot stays at the last asset commit. Disassembly must read durable inventory
+        // instead of rejecting with a stale cached revision.
+        var stalePublished = store.Assets;
+        var moved = store.Account.Selected! with { Revision = store.Account.Selected!.Revision + 1, X = 470 };
+        store.Account = store.Account with { Selected = moved, Characters = [moved] };
+        store.Assets = store.Assets with { Revision = moved.Revision };
+        await viewer.AdoptAsync(store.Account, stalePublished);
+        Check.Equal(moved.Revision, viewer.Account.Selected!.Revision);
+        Check.Equal(stalePublished.Revision, viewer.Assets!.Revision);
+        Check.False(stalePublished.Current(viewer.Account));
+        var readsBefore = store.ReadCalls;
         // Second source merges into the same shared stacks with incremental grants.
         var source2 = Source(10);
         store.Assets = store.Assets with { Items = store.Assets.Items.Add(source2) };
-        await viewer.AdoptAsync(store.Account, store.Assets);
         preparedIds.Clear();
         var second = await Send(235, 3, DisassemblyBody(fake.Id, 0, 10));
         Check.Equal("LocalExpertJobShopServed", second.Outcome);
+        Check.Equal(readsBefore + 1, store.ReadCalls);
+        Check.True(store.LastReadPrevious is null);
         var parsed2 = ParseAck(sent.First(frame => frame is { Class: 1, Opcode: 235 }));
         Check.Equal(800u, parsed2.Gold); Check.Equal(294, parsed2.Durability);
         Check.True(parsed2.Grants.SequenceEqual(new (ushort, uint, uint)[] { (363, 3033, 12), (367, 3037, 7), (370, 10100116, 2) }));
@@ -828,7 +848,10 @@ internal static class FakePlayerTests
         Check.Equal(4u, store.Assets.Items.Single(row => row.Template.TemplateId == 10100116).Count);
         Check.True(sharedIds.SequenceEqual(store.Assets.Items.Where(row => row.Location == 0).OrderBy(row => row.Slot).Select(row => row.InstanceId)));
         Check.Equal(2L, store.Assets.AccountRevision);
-        Check.Equal(3L, store.Assets.Revision);
+        Check.Equal(4L, store.Assets.Revision);
+        Check.Equal(4L, store.Account.Selected!.Revision);
+        Check.True(ReferenceEquals(viewer.Session.Snapshot.Get<LocalAccountSnapshot>(), store.Account));
+        Check.True(ReferenceEquals(viewer.Session.Snapshot.Get<LocalAssetsSnapshot>(), store.Assets));
         Check.Equal((ushort)294, service.TryGetDisassembler(context, fake.Id, out var quote2) ? quote2.Durability : (ushort)0);
         // Absent source slot and pet list are rejected without changing assets or durability.
         var absent = await Send(235, 4, DisassemblyBody(fake.Id, 0, 20));
