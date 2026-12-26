@@ -22,6 +22,13 @@ public static class LocalCharacterInfoModule
             &&ReferenceEquals(now.Get<LocalDungeonState>(),identity.Snapshot.Get<LocalDungeonState>())
             &&ReferenceEquals(now.Get<LocalTownRecovery>(),identity.Snapshot.Get<LocalTownRecovery>());
     }
+    private static bool TryFakeInspection(RouteContext context,Identity requester,ushort target,LocalFakePlayerService fakePlayers,
+        out FakePlayerInspection inspection)
+    {
+        inspection=null!;
+        if(requester.Account.Selected?.Id==target)return false;
+        return fakePlayers.TryGetInspectionView(context,target,out inspection);
+    }
     private static async ValueTask<Identity?> Authorize(RouteContext context,CancellationToken token)
     {
         var result=await context.Session.SubmitAsync(new LocalCharacterInfoCommand(),token);
@@ -29,10 +36,10 @@ public static class LocalCharacterInfoModule
         if(outcome.Status==LocalEntryStatus.LeaseLost)throw new LocalEntryLeaseException();
         return outcome.Status==LocalEntryStatus.CharacterInfo?Capture(context,outcome.State):null;
     }
-    public static ValueTask<RouteResult> HandleAsync(RouteContext context,ushort target,CancellationToken token)
-        =>ProjectAsync(context,target,null,0,token);
+    public static ValueTask<RouteResult> HandleAsync(RouteContext context,ushort target,CancellationToken token,LocalFakePlayerService? fakePlayers=null)
+        =>ProjectAsync(context,target,null,0,token,fakePlayers:fakePlayers);
 
-    internal static async ValueTask<RouteResult> ProjectAsync(RouteContext context,ushort target,LocalAdventureDirectory? directory,ushort seq,CancellationToken token,uint adventureProfileMode=0)
+    internal static async ValueTask<RouteResult> ProjectAsync(RouteContext context,ushort target,LocalAdventureDirectory? directory,ushort seq,CancellationToken token,uint adventureProfileMode=0,LocalFakePlayerService? fakePlayers=null)
     {
         async ValueTask<RouteResult> Unavailable(string message)
         {
@@ -60,6 +67,39 @@ public static class LocalCharacterInfoModule
                 catch(LocalEntryLeaseException){peer.Session.Cancel();}
                 catch(OperationCanceledException) when(!token.IsCancellationRequested){}
             }
+        }
+        if(matches.Length==0&&directory==null&&context.Client110Bridge&&fakePlayers is not null
+            &&TryFakeInspection(context,requester,target,fakePlayers,out var fake))
+        {
+            bool FakeGuard()=>Current(requester)&&fakePlayers.IsInspectionVisible(context,fake.Id,fake.Version);
+            if(!FakeGuard())return new("LocalCharacterInfoStale");
+            byte[][] fakeFrames=
+            [
+                PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,2,0,Client110EntryPackets.Mode0(fake.View)),
+                PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,2,0,Client110EntryPackets.Mode3(fake.View))
+            ];
+            if(context.SendCompletedAsync is {} sendFake)
+            {
+                try
+                {
+                    for(int i=0;i<fakeFrames.Length;i++)
+                        await sendFake(fakeFrames[i],FakeGuard,token);
+                }
+                catch(LocalPlayerProjectionStaleException){return new("LocalCharacterInfoStale");}
+            }
+            else if(context.TrySendBatch is {} enqueueFake)
+            {
+                if(!enqueueFake(fakeFrames,FakeGuard))
+                    return new("LocalCharacterInfoUnavailable","Transport did not accept the projection");
+            }
+            else
+            {
+                for(int i=0;i<fakeFrames.Length;i++)
+                    await context.SendAsync(fakeFrames[i],token);
+            }
+            string fakeOutcome="LocalCharacterInfoProjected";
+            await context.RecordResultAsync(fakeOutcome,$"target={target}; fake=true; UI=NOT_OBSERVED");
+            return new(fakeOutcome);
         }
         if(subject is null||subject.Account.Selected?.Id!=target||directory!=null&&subject.Account.Adventure.Name==null)
             return await Unavailable("目标角色不在线或尚未就绪，暂时无法查看。");

@@ -152,7 +152,7 @@ public sealed class TcpServer : IAsyncDisposable
         LocalExpertJobShopModule? expertShops=null,LocalAdventureDirectory? adventureDirectory=null,LocalAradConquestService? aradConquest=null,
         Client110DirectAdmission? client110DirectAdmission=null,
         Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,
-        TimeProvider? clock=null,ILocalUniqueAvatarActionCatalog? client110AvatarActions=null)
+        TimeProvider? clock=null,ILocalUniqueAvatarActionCatalog? client110AvatarActions=null,LocalFakePlayerService? fakePlayers=null)
     {
         options.Validate(); _options=options; _routes=routes;_diagnostics=diagnostics;_log=log;_clock=clock??TimeProvider.System;
         if(nativeChannelInformation && options.AdditionalGameChannels.Keys.Any(id=>!LocalChannelCatalog.IsTownChannel(id)
@@ -203,7 +203,7 @@ public sealed class TcpServer : IAsyncDisposable
         _parties=partyWorld is null?null:new LocalPartyModule(partyWorld,_partyDungeons,raids,_udpRelay,relayAddress,
             options.NativePartyDirectEnabled,tcpRelayReady,options.NativePartyDirectPolicy,log,
             onPeerRegistered:bakalRaid is null?null:bakalRaid.OnPeerRegisteredAsync,
-            bakalRaid:bakalRaid);
+            bakalRaid:bakalRaid,fakePlayers:fakePlayers);
         _peerRoutes=_parties?.PeerRoutes??(_udpRelay==null?null:new(_udpRelay,relayAddress,options.NativePartyDirectEnabled,
             tcpRelayReady,options.NativePartyDirectPolicy,log));
         _runId=runId ?? RuntimeLogging.ProcessRunId;

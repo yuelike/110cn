@@ -18,7 +18,8 @@ public static class Client110BridgeModule
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(
         bool includeUdpReport = true,
         bool includeGuildMembersFallback = true,
-        bool includeBakalCombatReport = true)
+        bool includeBakalCombatReport = true,
+        LocalFakePlayerService? fakePlayers = null)
     {
         // Live-captured auxiliary handshakes/queries audited in DNF.exe-0x140000000.mapped.bin
         if (includeUdpReport)
@@ -29,7 +30,7 @@ public static class Client110BridgeModule
         if (includeGuildMembersFallback)
             yield return Route(140, new StaticAckHandler("Client110GuildMembersUnavailable", Client110PreferencePackets.GuildAllMembersUnavailable()));
         // These clients wait for an ACK even when the corresponding feature is unavailable.
-        yield return Route(Client110PartyPackets.ExpandingPartyUserInfoOpcode, new ExpandingPartyUserInfoHandler());
+        yield return Route(Client110PartyPackets.ExpandingPartyUserInfoOpcode, new ExpandingPartyUserInfoHandler(fakePlayers));
         yield return Route(1984, new StaticAckHandler("Client110PartyPromotionUnavailable", [0, 0, 0], 0));
         yield return Route(375, new StaticAckHandler("Client110FairPvpScoreUnavailable", [0, 0, 0], 8));
         yield return Route(666, new StaticAckHandler("Client110RecentFriendsEmpty", Client110PreferencePackets.RecentFriendsEmpty()));
@@ -243,7 +244,7 @@ public static class Client110BridgeModule
         return primaryOtherChannel ?? secondarySameChannel ?? secondaryOtherChannel;
     }
 
-    private sealed class ExpandingPartyUserInfoHandler : IFrameHandler
+    private sealed class ExpandingPartyUserInfoHandler(LocalFakePlayerService? fakePlayers = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -263,6 +264,32 @@ public static class Client110BridgeModule
             var targetSelected = targetSnapshot?.Get<LocalAccountSnapshot>()?.Selected;
             if (targetPeer is null || targetSnapshot is null || !targetSnapshot.Active || targetSelected is not { Id: > 0 })
             {
+                if (req.LookupMode == 0 && fakePlayers is not null
+                    && fakePlayers.TryGetInspectionView(context, req.TargetName.Trim(), out var fake))
+                {
+                    var fakeView = fake.View with
+                    {
+                        ServerGroup = (byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
+                        Channel = context.ChannelId is >= 0 and <= byte.MaxValue ? (byte)context.ChannelId : (byte)0
+                    };
+                    // ACK2147 embeds the raw Mode0/Mode3 bodies (mode marker + U16(1) + fields), not N2 frames.
+                    byte[] fakeMode0 = Client110EntryPackets.Mode0(fakeView);
+                    byte[] fakeMode3 = Client110EntryPackets.Mode3(fakeView);
+                    byte[] fakeAck = Client110PartyPackets.ExpandingPartyUserInfoInspectAck110(fake.Id, fakeMode0, fakeMode3);
+                    if (!fakePlayers.IsInspectionVisible(context, fake.Id, fake.Version))
+                    {
+                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
+                            Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence,
+                            Client110PartyPackets.ExpandingPartyUserInfoRejectedAck110(1)), token);
+                        await context.RecordResultAsync("Client110ExpandingPartyUserInfoNotFound", $"name={req.TargetName}");
+                        return new("Client110ExpandingPartyUserInfoNotFound", $"name={req.TargetName}");
+                    }
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
+                        Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence, fakeAck), token);
+                    string fakeDetail = $"uid={fake.Id}; name={fake.Name}; ch={fakeView.Channel}; fake=true";
+                    await context.RecordResultAsync("Client110ExpandingPartyUserInfoProjected", fakeDetail);
+                    return new("Client110ExpandingPartyUserInfoProjected", fakeDetail);
+                }
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
                     Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence,
                     Client110PartyPackets.ExpandingPartyUserInfoRejectedAck110(1)), token);

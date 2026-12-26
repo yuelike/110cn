@@ -56,6 +56,25 @@
   - `Stroll`：按 `waypoints[]` 路点循环巡街，坐标在两点间线性插值，`pixelsPerSecond` 控制移动速度，到点停留 `waitMilliseconds` 后前往下一路点；`gridDirection=0` 自动按位移方向计算，1–9 可覆盖朝向。
   - `Disassembler`：站街并在入场后向同场景观察者下发 `N525 Opened`（分解机开启，含等级/手续费/坐标），不再可见时先 `N526 Closed` 再 `N6`；配置校验要求本服加载 3 号分解师副职业目录且等级/手续费符合规则。
 - **真人占位抑制**：投影前收集当前所有真实在线角色的角色 ID；若某假人 ID 与任一在线真人角色 ID 相同，则对该观察者隐藏该假人，避免两个 actor 抢同一 ID。
+
+## 玩家交互（110CN 原生请求）
+
+假人没有真实账号、会话或存档，交互由 Host 适配到现有真实玩家的事务与投影；仅对满足可见条件的真实在线玩家开放（全局开启、假人启用、同频道、同城镇同公共区域、非 38/1 私人房间、查看者 `TownReady` 且不在交易中，假人 ID 不与在线真实角色冲突）。
+
+| 交互 | 客户端请求 | 服务端行为与限制 |
+| --- | --- | --- |
+| 附近玩家右键菜单 | `C10 kind=15`（13B） | 真实查看者先经既有 `LocalPartyAuthorityCommand` 授权；命中当前可见假人时返回 `ACK10 [1]` 与 11B `N7`（目标假人 ID、kind 15、`partyId=0xFFFF` 表示无真实队伍、`viewerUid` 为真实查看者角色 ID）。只读菜单入口；对假人发起组队邀请/申请/交易等仍按真实 peer 查找拒绝。错误频道/区域、停用、全局关闭、目标为查看者自己或未知 ID 回 `ACK10 [0,err,15]`。 |
+| 查看角色信息（按角色名） | `C2147`（52/56B，`actionType=0, lookupMode=0`） | 真实在线角色按既有规则优先；未命中真实角色时，若名字精确匹配（不区分大小写、去首尾空白）当前可见假人，则回 `ACK2147`：`[1]+U32(0)+U32(fakeId)+Mode0 体+Mode3 体`。Mode0/Mode3 用假人真实职业/等级/属性/装备投影，频道字节为查看者当前频道，`ServerGroup=DefaultServerGroup`。`lookupMode=1`（冒险团名）及未知/不可见假人回 `[0,1,0]`，记录 `Client110ExpandingPartyUserInfoNotFound`。 |
+| 查看角色信息（C8 mode3） | `C8` 3B `[U16 target][U8 mode=3]` | 真实查看者先经既有 `LocalCharacterInfoCommand` 授权；无同频道真实目标匹配时，若 `target` 是当前可见假人，则先发 `N2 Mode0` 再发 `N2 Mode3`（class 0 opcode 2 seq 0），guard 复核查看者与假人版本/可见性；成功记录 `LocalCharacterInfoProjected`（detail 含 `fake=true`）。未知/不可见/停用/全局关闭/查看者自己仍走既有 `N488` + `LocalCharacterInfoUnavailable`。冒险团资料（`LocalAdventureModule` 的 Profile）不投影假人。 |
+
+### 假人分解机
+
+- **配置与投影**：`kind=Disassembler` 的假人经 `N525 Opened` 投影（kind 0、owner=fakeId、机器等级、城镇/区域/坐标、手续费、已部署状态）。耐久是内存运行时状态：新配置/重新保存/重启从满耐久开始，满耐久取 `ILocalExpertJobCatalog.FindJob(3).Repairs` 中该机器等级的 `MaximumDurability`，缺失时回退 `InitialDurability`，再回退 `200`。假人不创建真实角色、真实摊位状态、真实资产或数据库行。
+- **进入 `C591`**：请求体 `U16 fakeId`。命中配置中的分解师假人时，要求查看者 `Eligible`（存活、城镇就绪、无交易）、同频道且假人当前 `ShopOpen`、耐久>0；经真实查看者会话提交 `LocalFakeDisassemblerVisit`（记录 Owner/Epoch/Character/Keeper/FakeVersion/ShopId/Fee/ChannelId/当前城镇区域）作为该查看者的当前报价，并回 `ACK591` 11B：`[1, 0, level, I32(fee), I32(durability)]`。假人关闭/停用/不在同区域/版本变化时进入拒绝（`ACK591 [0,19,0]`，`LocalExpertJobShopRejected`）。
+- **分解 `C235`**：请求 `U16 owner + U8 list + U8 count + U16 slots[count]`。仅支持 `list=0` 普通背包、`owner` 为分解师假人、槽位为不重复的普通装备槽 `9..64`。要求存在当前激活的 `LocalFakeDisassemblerVisit` 且 Owner/Epoch/Character/Keeper/FakeVersion/ShopId/Fee/频道/城镇区域全部匹配，假人当前仍可见且耐久>0，真实查看者 `Eligible`。按假人机器等级、手续费与现有 `LocalExpertJobDisassemblyOperations.Plan`（`selfService:false`）逐件规划：读取真实玩家已发布背包快照、验证源装备、消耗真实源装备、按 `commerce`/机器表生成产物、按件累计手续费 `Fee × 件数`；耐久按表定 `DurabilityLoss` 累计，整批提交前校验足够。产物按既有 `LocalGiftBoxRules.Grant` 生成普通堆叠物品，通过 `LocalAssetMutations.PlanChange` 合并到真实查看者的共享材料固定槽（3033..3037、3262、10100115/10100116 等）或普通背包槽，钱包扣金币，经 `ILocalAssetsStore.PrepareInventoryChangeAsync(..., LocalInventoryAction.Disassemble, townScene)` 准备并 `LocalSocialOwners.TryCommit` 与真实查看者会话状态同事务提交；成功后真实查看者的 `LocalAccountSnapshot`/`LocalAssetsSnapshot`（Revision/AccountRevision/Gold/Items）原子替换，假人运行态扣耐久。回包顺序：`ACK235`（成功 `[1]+count+slots+list+owner+grants[Slot,Template,Granted]+U32(gold)+I32(remainingDurability)`，`grants` 为 `LocalAssetMutations.Granted(before,proposedAssets)` 按 Location/Slot 排序的实际增量，金币为提交后余额）→ 既有 110CN `N14` 背包增量投影（`Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110`）→ `N2 Mode0` 资产同步 → 若查看者本身有副职业则既有 `N205` → 若定制词条收集发生变化则 `N2431 CustomOptionCollectionNotice`。真实查看者自身 `Gameplay.ExpertJob` 不变；不向假人发送 N203/N531，不产生真实摊主收入、经验、回执、教学进度或存档。
+- **关闭 `C592`**：110CN 接受 0B 或 1B。若该查看者存在激活的假人访问状态，则提交 `Active=false` 使当前报价失效并返回 `LocalExpertJobShopClosed`，无 ACK、不改变假人店铺开关或耐久；重新 `C591` 生成新报价（`ShopId`/访问状态）可再次分解。真实摊主的 `LocalExpertJobShopState` 不受影响。
+- **失败与边界**：未进入/已关闭/报价失效、错频道/区域/停用/全局关闭、假人重设（GM 保存/删除/全局关闭导致版本或 ShopId 变化）、槽位不存在/锁定/过期/已融合、宠物装备 `list=47`、附魔 `C593`、金币不足、背包/共享槽满、模板不可用、耐久不足或为 0、存储准备失败（`InvalidDataException`/`LocalEntryPersistenceException` 等）均回 `ACK235 [0,19,0]`（`C593` 同 `ACK593 [0,19,0]`），记录 `LocalExpertJobShopRejected`，不提交真实资产、不扣假人耐久。并发分解由每假人 `SemaphoreSlim` 串行化，规划/准备/提交全程持有，避免超扣耐久；提交前在 owner 锁内复核查看者资格、资产快照与假人版本/ShopId。
+- **耐久耗尽**：成功分解使耐久归零时假人 `ShopOpen=false`；下一次 tick 对曾看到 N525 的真实查看者发 `N526 Closed`（假人 actor 仍按普通可见角色显示，但店铺关闭），之后不可进入或分解。GM 重新保存该假人（`Set`）或重启进程恢复满耐久并重新开店；`Set` 也会生成新 `ShopId`/版本，使旧的访问报价失效。`Set` 会重写 `runtime/fake-players.json` 中的该假人配置，但不会写入耐久、金币或经验等运行态。全局开关关闭期间假人不可见且进入/分解请求被拒绝；关闭时也会刷新分解师的 `ShopId`，重新开启后旧的访问报价失效，需要重新 `C591`。
 - **观察者位置跟随 live 坐标**：若存在 `LocalTownLivePosition` 且与账号匹配，按其 Town/Area 判断可见性，区域切换后立刻跟随；仍在副本内、未 TownReady 或处于私人房间 38/1 的玩家不投影。
 - **频道目录「人气」**：`LocalChannelCatalog.Directory` 的频道负载 = 该频道已启用假人数（全局开启时）+ 同频道真实在线且已选角玩家数，封顶 500；仅影响频道目录显示，不创建任何可登录/可入队会话。
 - **真实 PVF 属性**：生产 DI 注入已准备的基础 `LocalCharacterTemplates`，按假人职业取真实角色模板生成 92 字节属性块；模板/成长目录尚未就绪、不可用或离线测试环境时回退到内置基础属性，避免假人 tick 中断。
@@ -65,12 +84,12 @@
 
 - 指南的独立 `--bot-console`（18111 端口、`config/townbots.json`）网页在本仓库改为集成到现有 GM 管理台 110「在线假人」页，配置仍保存在 `Server/runtime/fake-players.json`，由 GM 网页直接管理并带全局开关；没有另起第二个网页进程。
 - 指南中「拍卖买手 `AuctionBuyers`」需要复用已存在、离线、未选角的真实账号走双边拍卖事务；本仓库现有社交/拍卖事务要求参与者在库中可读取并经过完整 proof 校验，本次未接入该买手机制，`AuctionBuyers` 字段未启用。
-- 指南中「玩家点击假人分解机走真实分解事务」需要让 `LocalExpertJobShopModule` 的进入/服务路由识别虚拟分解师身份并写入真实资产事务；本次实现了假人分解机的 N525/N526 投影与配置校验，尚未接入点击后的真实分解结算（当前仅为可见的分解机招牌，不能实际分解装备）。
+- 指南中「玩家点击假人分解机走真实分解事务」已接入：`LocalExpertJobShopModule` 的 `C591` 进入、`C235` 分解、`C592` 关闭识别分解师假人身份，并由真实查看者会话完成资产事务；不支持附魔 `C593`、宠物装备 `list=47`、修理/升级机器或假人真实收入/熟练度。假人仍是纯服务端合成角色，不参与组队/交易/好友/公会/邮件等需要真实账号或会话的后续操作。
 - 云直连网关 `CloudLauncher/Deployment110`、`HF100.CloudGateway`、`Launcher110` 属于独立部署套件，本次只改假人服务端投影与 GM 管理台，未改动/部署云网关。
 
 ## 验证与边界
 
-- 自动测试 `FakePlayerTests` 覆盖配置校验与重载、同场景 N2 Mode0+N24 TownSnapshot 入场、N546 移动、N12 聊天、私人房间/跨频道不投递、删除发 N6、GM 管理命令保存/列表/立即说话/删除、移动半径与 grid 合法性、全局开关行为，以及 Stand/Stroll/Disassembler 三种 Kind（路点线性插值与停留、N525/N526 分解机开关、N24 共享快照含多 actor、频道负载统计）。
-- 该功能不改变真实玩家存档、任务、技能、资产、登录/选角流程；假人不是可交易/可组队/可攻击实体，不进入排行榜、好友、邮件、公会或数据库角色目录。
+- 自动测试 `FakePlayerTests` 覆盖配置校验与重载、同场景 N2 Mode0+N24 TownSnapshot 入场、N546 移动、N12 聊天、私人房间/跨频道不投递、删除发 N6、GM 管理命令保存/列表/立即说话/删除、移动半径与 grid 合法性、全局开关行为，以及 Stand/Stroll/Disassembler 三种 Kind（路点线性插值与停留、N525/N526 分解机开关、N24 共享快照含多 actor、频道负载统计）。交互用例（无 MySQL，纯内存 `ILocalAssetsStore` 夹具）：`C10 kind=15` 假人菜单成功与错频道/错区域/停用/全局关闭/自身/未知 ID 拒绝；`C2147` 假人角色名查询的 Mode0+Mode3 字节、真实在线同名优先、`lookupMode=1` 与不可见/未知拒绝；`C8 mode3` 的 `N2 Mode0`+`N2 Mode3` 顺序与不可见 N488；`C591`/`C235`/`C592` 的成功事务（扣手续费、消耗真实源装备、产物入包/共享槽合并、真实角色/资产 Revision、假人耐久扣减、ACK 顺序与投影）、未进入/关闭后/宠物列表/附魔/金币不足/耐久不足/源槽缺失/存储准备失败拒绝且不扣耐久不提交、耐久归零后 N526 关闭并拒绝进入、GM 重设回满耐久且旧报价失效、重新进入后再分解、配置文件仅保存配置。客户端 UI 实际展示与点击流程待游戏内验收（NOT_OBSERVED）。
+- 该功能不改变真实玩家存档、任务、技能、资产、登录/选角流程；假人不是可交易/可组队/可攻击实体，不进入排行榜、好友、邮件、公会或数据库角色目录。假人分解机只读/只写真实客户会话的既有资产事务，不创建假人账号或存档。
 - 假人的装备与装扮只是 Mode0 外观投影，不存在于任何账号/背包/存档中，也不能被交易、强化或拾取；装备属性/技能不影响假人（假人不会战斗）。客户端实际渲染的职业模型、装备外观、装扮层次和移动动画由用户游戏内验收。
-- 客户端画面（名字渲染、移动动画、聊天显示）由用户游戏内验收；代码测试只验证服务端协议字节、投递范围与 GM 接口。
+- 客户端画面（名字渲染、移动动画、聊天显示、右键附近菜单/查看信息、点击分解机进入/选择装备分解/奖励入包/手续费与耐久显示）由用户游戏内验收；代码测试只验证服务端协议字节、投递范围、事务计划与 GM 接口，未观察到的客户端行为记为 NOT_OBSERVED。

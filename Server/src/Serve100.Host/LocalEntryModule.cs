@@ -10,9 +10,10 @@ namespace Serve100.Host;
 /// <summary>Wire adaptation only. All account/character state is published by the existing session owner.</summary>
 public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScript, Func<int> gamePort,
     LocalChannelCatalog? channels=null,Func<int,int>? channelPort=null,bool raidLobbies=false,LocalAdventureDirectory? adventureDirectory=null,
-    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false,Func<ushort,uint>? channelLoad=null) : IConnectionLifecycle, IDisposable
+    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false,Func<ushort,uint>? channelLoad=null,LocalFakePlayerService? fakePlayers=null) : IConnectionLifecycle, IDisposable
 {
     private readonly Func<ushort,uint>? _channelLoad=channelLoad;
+    private readonly LocalFakePlayerService? _fakePlayers=fakePlayers;
     internal static bool IsLateClient110PartyLeave(RouteContext context,uint raw,LocalAccountSnapshot? account)
         =>context.Client110Bridge&&raw==0&&account is {Phase:LocalEntryPhase.CharacterList,Selected:null}
             &&LocalEntryRules.Owns(account,context.Session.Id);
@@ -368,7 +369,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         return new("Client110CharacterRequestIgnored",$"target={rawTarget}; mode={packet.Body[2]}");
                     }
                     var characterRequest=LocalEntryPackets.ReadCharacterRequest(packet.Body);
-                    if(characterRequest.Mode==3)return await LocalCharacterInfoModule.HandleAsync(context,characterRequest.Target,token);
+                    if(characterRequest.Mode==3)return await LocalCharacterInfoModule.HandleAsync(context,characterRequest.Target,token,fakePlayers:module._fakePlayers);
                     command=new LocalListCommand();break;
                 case 679:
                     if(context.Client110Bridge)Client110EntryPackets.ReadEmptyRosterProbeRequest(packet.Body);

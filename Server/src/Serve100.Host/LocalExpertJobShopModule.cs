@@ -14,6 +14,8 @@ public sealed partial class LocalExpertJobShopModule(ILocalSocialTransferStore s
     public ILocalQuestCatalog? Quests {get;init;}
     public Action<IEnumerable<uint>>? PrepareDisassembly {get;init;}
     public ILocalClient110GrowthCatalog? Growth110 {get;init;}
+    public ILocalAssetsStore? FakeAssets {get;init;}
+    public LocalFakePlayerService? FakePlayers {get;init;}
     private long Now=>_clock.GetUtcNow().ToUnixTimeSeconds();
     private sealed class Rejected(string reason):Exception(reason);
     public IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> inner)
@@ -154,6 +156,26 @@ public sealed partial class LocalExpertJobShopModule(ILocalSocialTransferStore s
             await SendEnteredAsync(packet,context,context,deployed!,seller.Account.Selected!.Gameplay.ExpertJob!,token);
             return new("LocalExpertJobShopViewed");
         }
+        if(FakePlayers is { } fakePlayers&&fakePlayers.HasDisassembler(id))
+        {
+            Require(Eligible(context,context.Session.Snapshot),"Profession service requires a living town owner");
+            Require(fakePlayers.TryGetDisassembler(context,id,out var fake),"Profession stall is closed, disabled or outside this area");
+            var account=Account(context.Session.Snapshot);
+            Require(account.Selected is not null&&LocalChannelCatalog.IsTownChannel(context.ChannelId)
+                &&fake.ChannelId==context.ChannelId,"Profession stall owner is not uniquely available in this area");
+            LocalFakePlayerService.FakeViewerPlace(context.Session.Snapshot,account,out ushort visitTown,out ushort visitArea);
+            var fakeVisit=new LocalFakeDisassemblerVisit(context.Session.Id,account.Epoch,account.Selected!.Id,id,fake.Version,
+                fake.ShopId,fake.Fee,context.ChannelId,visitTown,visitArea);
+            await using var fakeOwners=await LocalSocialOwners.AcquireAsync([context],token);
+            Require(fakePlayers.TryGetDisassembler(context,id,out var current)&&current.Version==fake.Version&&current.ShopId==fake.ShopId
+                &&Eligible(context,fakeOwners.Snapshot(context)),"Profession stall changed before entry");
+            fakeOwners.Commit(new Dictionary<GameSession,CommandEffect>{{context.Session,Effect("FakeEntered",fakeVisit)}},static()=>{},token);
+            await fakeOwners.ReleaseReservationsAsync();
+            byte[] body=LocalExpertJobShopPackets.EnteredDisassembly(fake.MachineLevel,checked((int)fake.Fee),fake.Durability);
+            await LocalSocialDelivery.SendFramesAsync(context,[Frame(591,body,packet.Sequence,1)],token);
+            await context.RecordResultAsync("LocalExpertJobShopFakeEntered",$"owner={id}; fee={fake.Fee}; durability={fake.Durability}; UI=NOT_OBSERVED");
+            return new("LocalExpertJobShopEntered");
+        }
         var peer=Peer(context,id);
         await using var owners=await LocalSocialOwners.AcquireAsync([context,peer],token);
         await ReadAsync(context,owners,token);var keeper=await ReadAsync(peer,owners,token);
@@ -183,6 +205,13 @@ public sealed partial class LocalExpertJobShopModule(ILocalSocialTransferStore s
     {
         LocalExpertJobShopPackets.ReadClose(packet.Body,context.Client110Bridge);
         Require(context.NativeRequestIsNew!=false,"Profession stall close request was already consumed");
+        if(context.Session.Snapshot.Get<LocalFakeDisassemblerVisit>() is {Active:true} fakeVisit)
+        {
+            await using var owners=await LocalSocialOwners.AcquireAsync([context],token);
+            if(owners.Snapshot(context).Get<LocalFakeDisassemblerVisit>() is {Active:true} current&&current.Owner==context.Session.Id)
+                owners.Commit(new Dictionary<GameSession,CommandEffect>{{context.Session,Effect("FakeClosed",current with {Active=false})}},static()=>{},token);
+            return new("LocalExpertJobShopClosed");
+        }
         await EndAsync(context,token);return new("LocalExpertJobShopClosed");
     }
     private static async ValueTask EndAsync(RouteContext context,CancellationToken token,bool placementMovement=false)

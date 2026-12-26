@@ -421,7 +421,8 @@ internal static class Client110GameplayRoutes
             Client110BridgeModule.Routes(
                 includeUdpReport: raidDelivery110 is null,
                 includeGuildMembersFallback: false,
-                includeBakalCombatReport: false),
+                includeBakalCombatReport: false,
+                fakePlayers: services.GetService<LocalFakePlayerService>()),
             "Client110Bridge");
         builder.AddRangeUnique(new Client110TrainingRoomModule().Routes(), "Client110TrainingRoom");
         var dnlStore110 = services.GetService<IClient110DungeonAndLifeStore>();

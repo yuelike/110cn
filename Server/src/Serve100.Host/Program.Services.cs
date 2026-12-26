@@ -339,6 +339,8 @@ public static partial class Program
             {
                 Towns=sp.GetRequiredService<ILocalTownRoutes>(),
                 Quests=sp.GetRequiredService<ILocalQuestCatalog>(),
+                FakeAssets=sp.GetRequiredService<ILocalAssetsStore>(),
+                FakePlayers=sp.GetRequiredService<LocalFakePlayerService>(),
                 PrepareEquipment=ids=>sp.GetRequiredService<LocalEquipmentCraftCatalog>().Prepare(ids),
                 PrepareDisassembly=ids=>
                 {
@@ -546,6 +548,7 @@ public static partial class Program
                 aradConquest:sp.GetRequiredService<LocalAradConquestCatalog>(),
                 client110AutoResumeOrdinaryDungeon:options.Client110AutoResumeOrdinaryDungeon,
                 relaxedClient110Channels:bridge110&&!options.Client110StrictEndgameGates,
+                fakePlayers:sp.GetService<LocalFakePlayerService>(),
                 channelLoad:id=>
                 {
                     uint bots=sp.GetService<LocalFakePlayerService>()?.ChannelLoad(id)??0;
@@ -682,6 +685,7 @@ public static partial class Program
             aradConquest:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalAradConquestService>():null,
             client110DirectAdmission:sp.GetService<Client110DirectAdmission>(),
             client110AvatarActions:bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalUniqueAvatarActionCatalog>():null,
+            fakePlayers:gameplay.LocalAccountEnabled?sp.GetService<LocalFakePlayerService>():null,
             bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null));
         builder.Services.AddSingleton<IHostedService>(sp=>new FoundationService(sp.GetRequiredService<TcpServer>(),sp.GetRequiredService<IStateStore>(),
             sp.GetRequiredService<IResourceProvider>(),sp.GetRequiredService<IHostApplicationLifetime>(),sp.GetRequiredService<ILogger<FoundationService>>(),probe,stop,

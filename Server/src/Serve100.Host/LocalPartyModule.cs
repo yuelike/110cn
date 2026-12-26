@@ -11,7 +11,7 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
     LocalPartyUdpRelay? udpRelay=null, System.Net.IPAddress? relayAddress=null,bool directEnabled=true,Func<bool>? tcpRelayReady=null,
     LocalPartyDirectPolicy directPolicy=LocalPartyDirectPolicy.SameOperator,Microsoft.Extensions.Logging.ILogger? logger=null,
     Func<RouteContext,CancellationToken,ValueTask>? onPeerRegistered=null,
-    Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null)
+    Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,LocalFakePlayerService? fakePlayers=null)
 {
     internal LocalPartyPeerRoutes? PeerRoutes {get;}=udpRelay is not null&&relayAddress is not null
         ?new(udpRelay,relayAddress,directEnabled,tcpRelayReady,directPolicy,logger):null;
@@ -557,6 +557,16 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
         ushort? ResolveTargetPartyId(LocalPartyIdentity candidate)
             =>bakalChannel?bakalRaid?.TryGetActivePartyWireId(candidate.Session.Id):world.For(candidate)?.Id;
         var partyId=target is null?null:ResolveTargetPartyId(target);
+        if(target is null&&viewer is not null&&fakePlayers is not null&&context.Client110Bridge
+            &&context.NativePartyNotices&&context.NativeChannelInformation&&validBody
+            &&viewer.Character!=request.Target&&NearbyScene(context.Session.Snapshot)
+            &&LocalPartyAuthority.Ready(context.Session.Snapshot)
+            &&fakePlayers.FindNearbyFake(context,request.Target) is int fakeVersion)
+        {
+            bool FakeVisible()=>viewer.IsCurrent()&&NearbyScene(context.Session.Snapshot)
+                &&fakePlayers.IsNearbyVisible(context,request.Target,fakeVersion);
+            return await SendNearbyMenuAsync(packet,context,request,null,FakeVisible,token,viewer.Character);
+        }
         bool Visible()
         {
             if(viewer is null||target is null||target.Character!=request.Target||!viewer.IsCurrent()||!target.IsCurrent())return false;

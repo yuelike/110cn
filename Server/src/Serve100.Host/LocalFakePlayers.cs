@@ -58,7 +58,7 @@ public sealed record FakeWaypoint(ushort X, ushort Y, int WaitMilliseconds = 0, 
 /// player state is read from the existing LocalPlayerConnections directory and all outbound
 /// frames use each connection's authenticated projection queue.
 /// </summary>
-public sealed class LocalFakePlayerService : BackgroundService
+public sealed partial class LocalFakePlayerService : BackgroundService
 {
     public const ushort FirstId = 60000;
     public const ushort LastId = 60999;
@@ -103,6 +103,9 @@ public sealed class LocalFakePlayerService : BackgroundService
         public ushort SegmentToY { get; set; }
         public byte SegmentGrid { get; set; } = 5;
         public bool ShopOpen { get; set; }
+        public ushort Durability { get; set; }
+        public Guid ShopId { get; set; }
+        public SemaphoreSlim Gate { get; } = new(1, 1);
         public string LastKind { get; set; } = "Stand";
     }
 
@@ -225,10 +228,15 @@ public sealed class LocalFakePlayerService : BackgroundService
                 if (changed)
                 {
                     _globalEnabled = value;
+                    // 全局关闭后旧分解报价立即失效；重新开启时需重新进入分解机。
+                    var rotated = !value ? _fakes.Values.Where(row => row.Definition.Kind == "Disassembler").Select(row => (Fake: row, Old: row.ShopId)).ToArray() : [];
+                    if (!value)
+                        foreach (var row in rotated) row.Fake.ShopId = Guid.NewGuid();
                     try { Save(); }
                     catch
                     {
                         _globalEnabled = previous;
+                        foreach (var row in rotated) row.Fake.ShopId = row.Old;
                         throw;
                     }
                 }
@@ -431,12 +439,11 @@ public sealed class LocalFakePlayerService : BackgroundService
                     foreach (var fake in entering)
                     {
                         var def = fake.Definition;
-                        if (def.Kind == "Disassembler")
+                        if (def.Kind == "Disassembler" && fake.ShopOpen)
                         {
                             byte[] open = Frame(LocalExpertJobShopPackets.OpenedOpcode, LocalExpertJobShopPackets.Opened(0, def.Id,
                                 Math.Max((byte)1, def.MachineLevel), def.Town, def.Area, fake.CurrentX, fake.CurrentY, checked((int)def.Fee), LocalExpertJobShopPackets.DeployedState, []));
                             await TrySendAsync(viewer, open, () => _players.IsCurrent(viewer.Identity), token);
-                            fake.ShopOpen = true;
                         }
                         seen[def.Id] = new(fake.Version, fake.CurrentX, fake.CurrentY, fake.ChatVersion, fake.ShopOpen);
                     }
@@ -808,6 +815,7 @@ public sealed class LocalFakePlayerService : BackgroundService
 
     private RuntimeFake CreateRuntime(FakePlayerDefinition definition, long nowMs)
     {
+        ushort durability = FullDurability(definition);
         var runtime = new RuntimeFake
         {
             Definition = definition,
@@ -817,7 +825,9 @@ public sealed class LocalFakePlayerService : BackgroundService
             NextMoveAtMs = nowMs + Math.Max(100, definition.MoveIntervalMs),
             NextChatAtMs = nowMs + Math.Max(1000, definition.ChatIntervalMs),
             LastKind = definition.Kind,
-            ShopOpen = definition.Kind == "Disassembler"
+            Durability = durability,
+            ShopId = Guid.NewGuid(),
+            ShopOpen = definition.Kind == "Disassembler" && durability > 0
         };
         if (definition.Kind == "Stroll" && definition.Waypoints is { Length: > 0 } waypoints)
         {

@@ -9,6 +9,8 @@ public sealed partial class LocalExpertJobShopModule
     private async ValueTask<RouteResult> ServiceAsync(WirePacket packet,RouteContext context,ushort owner,CancellationToken token)
     {
         Require(context.NativeRequestIsNew!=false,"Profession service request has already been received");
+        if(FakePlayers is { } fakePlayers&&fakePlayers.HasDisassembler(owner))
+            return await FakeDisassemblyAsync(packet,context,owner,fakePlayers,token);
         var peer=Peer(context,owner);LocalExpertJobCommand request;
         if(packet.Opcode==235)
         {
