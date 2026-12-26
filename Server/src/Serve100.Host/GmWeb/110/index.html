@@ -173,9 +173,9 @@
             <label>聊天间隔 ms<input type="number" min="1000" max="3600000" v-model.number="fakeForm.chatIntervalMs"></label>
             <h3>装备与装扮外观</h3>
             <p>不同假人可配置不同职业、等级、装备和装扮，让城镇里的假人看起来像不同玩家。装备和装扮 ID 均来自本服 PVF 资源，保存时校验。</p>
-            <label>装备预设<select @change="if($event.target.value!==''){const p=fakeEquipPresets.find(x=>x[0]===$event.target.value);if(p){fakeEquipText.value=p[1].join(', ')}}; $event.target.value=''"><option value="">选择预设快速填入装备 ID…</option><option v-for="p of fakeEquipPresets" :key="p[0]" :value="p[0]">{{p[0]}}</option></select></label>
+            <label>装备预设<select @change="if($event.target.value!==''){const p=fakeEquipPresets.find(x=>x[0]===$event.target.value);if(p){fakeEquipText=p[1].join(', ')}}; $event.target.value=''"><option value="">选择预设快速填入装备 ID…</option><option v-for="p of fakeEquipPresets" :key="p[0]" :value="p[0]">{{p[0]}}</option></select></label>
             <label>装备模板 ID（逗号或空格分隔，留空按职业使用默认全套）<textarea v-model="fakeEquipText" rows="2" placeholder="101001075, 100090827, ..."></textarea></label>
-            <label>装扮预设<select @change="if($event.target.value!==''){const p=fakeAvatarPresets.find(x=>x[0]===$event.target.value);if(p){fakeAvatarText.value=p[1].join(', ')}}; $event.target.value=''"><option value="">选择预设快速填入装扮 ID…</option><option v-for="p of fakeAvatarPresets" :key="p[0]" :value="p[0]">{{p[0]}}</option></select></label>
+            <label>装扮预设<select @change="if($event.target.value!==''){const p=fakeAvatarPresets.find(x=>x[0]===$event.target.value);if(p){fakeAvatarText=p[1].join(', ')}}; $event.target.value=''"><option value="">选择预设快速填入装扮 ID…</option><option v-for="p of fakeAvatarPresets" :key="p[0]" :value="p[0]">{{p[0]}}</option></select></label>
             <label>装扮模板 ID（逗号或空格分隔，留空不额外穿戴）<textarea v-model="fakeAvatarText" rows="2" placeholder="39278, 39400, 40600, ..."></textarea></label>
             <button class="primary full" @click="saveFake" :disabled="!ready||fakeBusy">{{fakeBusy?'保存中…':'保存假人配置'}}</button>
           </section>

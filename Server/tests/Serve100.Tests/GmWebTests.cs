@@ -1,4 +1,4 @@
-using Serve100.Game;
+﻿using Serve100.Game;
 using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Infrastructure.Storage;
@@ -14,7 +14,43 @@ internal static class GmWebTests
         yield return ("GM prebuilt catalog binds PVF profile and sidecar without opening the full archive", CachedCatalog);
         yield return ("GM operator permissions stay separate from chat and credit requests freeze exact target amount", CreditIdentity);
         yield return ("GM web mail preserves PVF lifetime and binding while rejecting forged attributes", ResourceAttributes);
+        yield return ("GM web fake presets write through template refs and list valid resource IDs", FakePresets);
         foreach (var test in GmWebAdminTests.Cases()) yield return test;
+    }
+    private static Task FakePresets()
+    {
+        // Vue 3.5 templates auto-unwrap refs. The preset selects must assign the ref
+        // binding itself; `fakeEquipText.value=...` only writes a plain property on the
+        // unwrapped string and the v-model textarea stays empty, so save sends [].
+        string repository = Directory.GetParent(Program.Root)!.FullName;
+        string server = Path.Combine(repository, "Server");
+        string html = File.ReadAllText(Path.Combine(server, "src", "Serve100.Host", "GmWeb", "110", "index.html"));
+        foreach (string field in new[] { "fakeEquipText", "fakeAvatarText" })
+        {
+            Check.True(html.Contains($"if(p){{{field}=p[1].join(', ')}}", StringComparison.Ordinal), $"preset handler must assign {field} ref directly");
+            Check.True(!html.Contains($"{field}.value=", StringComparison.Ordinal), $"template must not assign {field}.value");
+            Check.True(html.Contains($"v-model=\"{field}\"", StringComparison.Ordinal), $"textarea must bind {field}");
+        }
+        string script = File.ReadAllText(Path.Combine(server, "src", "Serve100.Host", "GmWeb", "110", "desk.js"));
+        string[] names = ["fakeEquipPresets", "fakeAvatarPresets"];
+        foreach (string name in names)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(script, @"const " + name + @"=(\[.*?\]);", System.Text.RegularExpressions.RegexOptions.Singleline);
+            Check.True(match.Success, name + " definition is present");
+            var rows = System.Text.RegularExpressions.Regex.Matches(match.Groups[1].Value, @"\['([^']*)',\[([^\]]*)\]\]");
+            Check.True(rows.Count > 0, name + " has presets");
+            foreach (System.Text.RegularExpressions.Match row in rows)
+            {
+                string label = row.Groups[1].Value;
+                string[] ids = row.Groups[2].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                Check.True(label.Length > 0);
+                foreach (string id in ids)
+                {
+                    Check.True(uint.TryParse(id, out uint value) && value is > 0 and < uint.MaxValue, $"{label} has valid template ID {id}");
+                }
+            }
+        }
+        return Task.CompletedTask;
     }
     private static async Task CachedCatalog()
     {
